@@ -60,6 +60,7 @@ import {
 } from './lib/googleSheets';
 import {
   buildLevel2MuleroAlerts,
+  groupLevel2AlertsByPosition,
   loadLocalSchedule,
   saveLocalSchedule,
 } from './lib/replenishmentSchedule';
@@ -1067,11 +1068,13 @@ export default function App() {
 
   const pendingLevel2AlertsCount = useMemo(
     () =>
-      buildLevel2MuleroAlerts(
-        items,
-        scheduledReplenishments,
-        externalReplenisherRules
-      ).filter((a) => !a.confirmada && !a.cancelada).length,
+      groupLevel2AlertsByPosition(
+        buildLevel2MuleroAlerts(
+          items,
+          scheduledReplenishments,
+          externalReplenisherRules
+        )
+      ).filter((g) => !g.confirmada && !g.cancelada).length,
     [items, scheduledReplenishments, externalReplenisherRules]
   );
 

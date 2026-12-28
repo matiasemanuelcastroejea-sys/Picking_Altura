@@ -1,7 +1,12 @@
 import * as XLSX from 'xlsx';
 import type { InventoryItem } from '../types';
 import { compareFefoFifo, formatDateISO, parseISODateToEpoch } from './fifo';
-import { getNivelDisplayInfo, normalizeZoneText } from './warehouseRules';
+import {
+  classifyWarehouseZone,
+  extractPasilloNumber,
+  getNivelDisplayInfo,
+  normalizeZoneText,
+} from './warehouseRules';
 
 export interface ReplenishmentExportProductGroup {
   codigo: string;
@@ -49,6 +54,15 @@ interface AggregatedPositionForSku {
   representative: InventoryItem;
   earliestIngreso: string;
   earliestExpiry: string;
+}
+
+function getLocationSortRank(ubicacion: string): number {
+  const zone = classifyWarehouseZone(ubicacion);
+  const pasillo = extractPasilloNumber(ubicacion);
+  if (zone === 'PASILLO_1_7' && pasillo !== null) return pasillo; // 1..7
+  if (zone === 'PASILLO_8_11' && pasillo !== null) return 10 + pasillo; // 18..21
+  if (zone === 'DEPOSITO') return 100;
+  return 200;
 }
 
 function sanitizeFileSlug(raw: string): string {
@@ -129,9 +143,12 @@ function buildOrderedPositionsForProduct(
 }
 
 /**
- * Ordena los productos exactamente igual que la vista de Reposición de la app:
- * 1) Primero productos "Estaban en falta" (ingreso más reciente primero)
- * 2) Luego el resto respetando el orden exacto de la app (FEFO/FIFO por producto y descripción)
+ * Ordena los productos combinando Prioridad + Hoja de Ruta por Posición:
+ * 1) Primero productos "EN FALTA · Reponer" (prioridad de negocio), luego "Normal".
+ * 2) Dentro de cada bloque de prioridad, agrupa y ordena por la POSICIÓN de su lote PRIORIDAD #1
+ *    (recorrido lógico del depósito: Pasillos 1..7 -> Pasillos 8..11 -> Depósito -> Posición natural)
+ *    para que el repositor tenga su hoja de ruta agrupada sin perder nunca la prioridad FEFO/FIFO.
+ * 3) Desempate por Descripción y Código.
  */
 function sortProductsByAppPriority(
   products: ReplenishmentExportProductGroup[]
@@ -140,34 +157,43 @@ function sortProductsByAppPriority(
   orderedPositions: AggregatedPositionForSku[];
 }> {
   const prepared = products
-    .map((product, originalIndex) => {
+    .map((product) => {
       const orderedPositions = buildOrderedPositionsForProduct(product);
-      return { product, orderedPositions, originalIndex };
+      return { product, orderedPositions };
     })
     .filter((entry) => entry.orderedPositions.length > 0);
 
   prepared.sort((a, b) => {
+    // 1° criterio: prioridad de negocio (EN FALTA primero)
     const aAlert = Boolean(a.product.isRestockAlert);
     const bAlert = Boolean(b.product.isRestockAlert);
     if (aAlert !== bAlert) return aAlert ? -1 : 1;
 
-    if (aAlert && bAlert) {
-      const ea =
-        a.product.earliestIngresoEpoch ??
-        parseISODateToEpoch(a.orderedPositions[0].earliestIngreso) ??
-        0;
-      const eb =
-        b.product.earliestIngresoEpoch ??
-        parseISODateToEpoch(b.orderedPositions[0].earliestIngreso) ??
-        0;
-      if (ea !== eb) return eb - ea;
-    }
+    // 2° criterio: hoja de ruta agrupada por Posición del lote PRIORIDAD #1 (FEFO/FIFO)
+    const posA = a.orderedPositions[0];
+    const posB = b.orderedPositions[0];
 
-    // Preservar el orden exacto que muestra la app en pantalla
-    return a.originalIndex - b.originalIndex;
+    const rankA = getLocationSortRank(posA.ubicacion);
+    const rankB = getLocationSortRank(posB.ubicacion);
+    if (rankA !== rankB) return rankA - rankB;
+
+    const ubCmp = posA.ubicacion.localeCompare(posB.ubicacion, 'es', { numeric: true });
+    if (ubCmp !== 0) return ubCmp;
+
+    const posCmp = posA.posicion.localeCompare(posB.posicion, 'es', { numeric: true });
+    if (posCmp !== 0) return posCmp;
+
+    // 3° criterio: descripción y código dentro de la misma posición
+    const descCmp = posA.descripcion.localeCompare(posB.descripcion, 'es', {
+      sensitivity: 'base',
+      numeric: true,
+    });
+    if (descCmp !== 0) return descCmp;
+
+    return posA.codigo.localeCompare(posB.codigo, 'es', { numeric: true });
   });
 
-  return prepared.map(({ product, orderedPositions }) => ({ product, orderedPositions }));
+  return prepared;
 }
 
 function getPriorityLabel(pos: AggregatedPositionForSku, rank: number): string {

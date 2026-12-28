@@ -40,6 +40,7 @@ import { buildAisleAuditReport, exportAisleAuditExcel } from '../lib/aisleAudit'
 import {
   buildLevel2MuleroAlerts,
   exportMuleroLevel2Excel,
+  groupLevel2AlertsByPosition,
 } from '../lib/replenishmentSchedule';
 import { AlertFlagModal } from './AlertFlagModal';
 import { AisleAuditTab } from './AisleAuditTab';
@@ -420,7 +421,10 @@ export const ControlPanelTab: React.FC<ControlPanelTabProps> = ({
   );
 
   const pendingLevel2Count = useMemo(
-    () => level2MuleroAlerts.filter((a) => !a.confirmada && !a.cancelada).length,
+    () =>
+      groupLevel2AlertsByPosition(level2MuleroAlerts).filter(
+        (g) => !g.confirmada && !g.cancelada
+      ).length,
     [level2MuleroAlerts]
   );
 

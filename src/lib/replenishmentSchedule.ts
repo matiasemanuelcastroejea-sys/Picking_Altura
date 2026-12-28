@@ -583,8 +583,144 @@ export function buildLevel2MuleroAlerts(
   return alerts;
 }
 
+export interface GroupedMuleroAlert {
+  groupKey: string;
+  primaryAlert: Level2MuleroAlert;
+  alerts: Level2MuleroAlert[];
+  ubicacion: string;
+  posicion: string;
+  nivel: number;
+  totalUnits: number;
+  distinctCodesCount: number;
+  hasPrimaryFifo: boolean;
+  esUrgente: boolean;
+  confirmada: boolean;
+  cancelada: boolean;
+  fechaProgramada: string;
+  turno: ReplenishmentShift;
+  tipoRepositor: ReplenishmentActorType;
+  responsable: string;
+  scopeLabel: string;
+  source: 'PROGRAMADA' | 'EXTERNO_PREVISTO';
+  planId: string;
+  ruleId?: string;
+  notas: string;
+}
+
+/**
+ * Agrupa las alertas de bajada en altura por posición física (Ubicación + Posición)
+ * dentro de cada reposición/turno/estado para que el mulero no vea repetida la misma
+ * posición cuando contiene múltiples códigos o lotes.
+ */
+export function groupLevel2AlertsByPosition(
+  alerts: Level2MuleroAlert[]
+): GroupedMuleroAlert[] {
+  const groupsMap = new Map<string, Level2MuleroAlert[]>();
+  const orderedKeys: string[] = [];
+
+  for (const alert of alerts) {
+    const statusKey = alert.confirmada
+      ? 'BAJADO'
+      : alert.cancelada
+      ? 'CANCELADO'
+      : 'PENDIENTE';
+    const ubNorm = normalizeZoneText(alert.item.Ubicación);
+    const posNorm = normalizeZoneText(alert.item.Posicion);
+    const groupKey = `${alert.source}|${alert.planId}|${alert.fechaProgramada}|${alert.turno}|${statusKey}|${ubNorm}|${posNorm}`;
+
+    let bucket = groupsMap.get(groupKey);
+    if (!bucket) {
+      bucket = [];
+      groupsMap.set(groupKey, bucket);
+      orderedKeys.push(groupKey);
+    }
+    bucket.push(alert);
+  }
+
+  return orderedKeys.map((groupKey) => {
+    const bucket = groupsMap.get(groupKey)!;
+    // Priorizar el SKU #1 FIFO y luego orden FEFO/FIFO dentro de la misma posición física
+    const sortedBucket = [...bucket].sort((a, b) => {
+      if (a.isPrimaryFifo !== b.isPrimaryFifo) return a.isPrimaryFifo ? -1 : 1;
+      return compareFefoFifo(a.item, b.item);
+    });
+
+    const primary = sortedBucket[0];
+    const distinctCodes = new Set(
+      sortedBucket.map((a) => String(a.item.Código ?? '').trim()).filter(Boolean)
+    );
+    const totalUnits = sortedBucket.reduce((sum, a) => sum + a.item['Stock Actual'], 0);
+    const maxNivel = sortedBucket.reduce((max, a) => Math.max(max, a.nivel), primary.nivel);
+
+    return {
+      groupKey,
+      primaryAlert: primary,
+      alerts: sortedBucket,
+      ubicacion: primary.item.Ubicación,
+      posicion: primary.item.Posicion,
+      nivel: maxNivel,
+      totalUnits,
+      distinctCodesCount: Math.max(1, distinctCodes.size),
+      hasPrimaryFifo: sortedBucket.some((a) => a.isPrimaryFifo),
+      esUrgente: sortedBucket.some((a) => a.esUrgente),
+      confirmada: primary.confirmada,
+      cancelada: primary.cancelada,
+      fechaProgramada: primary.fechaProgramada,
+      turno: primary.turno,
+      tipoRepositor: primary.tipoRepositor,
+      responsable: primary.responsable,
+      scopeLabel: primary.scopeLabel,
+      source: primary.source,
+      planId: primary.planId,
+      ruleId: primary.ruleId,
+      notas: primary.notas,
+    };
+  });
+}
+
 export function exportMuleroLevel2Excel(alerts: Level2MuleroAlert[]): void {
-  const rows = alerts.map((a) => ({
+  const grouped = groupLevel2AlertsByPosition(alerts);
+  const summaryRows = grouped.map((g) => {
+    const isMulti = g.alerts.length > 1;
+    const isMultiCode = g.distinctCodesCount > 1;
+    const primary = g.primaryAlert;
+    const uniqueDescs = Array.from(
+      new Set(g.alerts.map((a) => a.item.Descripción.trim()).filter(Boolean))
+    );
+    const descripcion = isMultiCode
+      ? `Posición completa (${g.distinctCodesCount} códigos): ${uniqueDescs
+          .slice(0, 2)
+          .join(' / ')}${uniqueDescs.length > 2 ? ` (+${uniqueDescs.length - 2} más)` : ''}`
+      : isMulti
+      ? `${primary.item.Descripción} (${g.alerts.length} lotes)`
+      : primary.item.Descripción;
+
+    return {
+      Fecha: g.fechaProgramada,
+      Turno: getShiftLabel(g.turno),
+      Origen:
+        g.source === 'EXTERNO_PREVISTO'
+          ? 'Externo (Previsto)'
+          : g.esUrgente
+          ? 'URGENTE'
+          : g.tipoRepositor === 'INTERNO'
+          ? 'Interno Programado'
+          : 'Externo Confirmado',
+      Responsable: g.responsable,
+      Posición: `${g.ubicacion} · ${g.posicion}`,
+      Nivel: getNivelDisplayInfo(g.nivel, g.posicion).shortLabel,
+      Código: isMultiCode ? `VARIOS (${g.distinctCodesCount} cód.)` : String(primary.item.Código ?? ''),
+      Descripción: descripcion,
+      'Líneas en Posición': g.alerts.length,
+      Cantidad: g.totalUnits,
+      Estado: g.confirmada ? 'BAJADO' : g.cancelada ? 'CANCELADO' : 'PENDIENTE',
+      Motivo: isMulti
+        ? `${g.notas || primary.reasonText} · ${g.alerts.length} líneas agrupadas`
+        : primary.reasonText,
+    };
+  });
+
+  const detailRows = alerts.map((a) => ({
     Fecha: a.fechaProgramada,
     Turno: getShiftLabel(a.turno),
     Origen:
@@ -605,20 +741,39 @@ export function exportMuleroLevel2Excel(alerts: Level2MuleroAlert[]): void {
     Motivo: a.reasonText,
   }));
 
-  const ws = XLSX.utils.json_to_sheet(rows);
-  for (let r = 1; r <= rows.length; r++) {
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  for (let r = 1; r <= summaryRows.length; r++) {
     const cellRef = XLSX.utils.encode_cell({ r, c: 6 });
-    const cell = ws[cellRef];
+    const cell = wsSummary[cellRef];
     if (cell) {
       cell.t = 's';
       cell.v = String(cell.v ?? '');
       cell.z = '@';
     }
   }
-  const keys = Object.keys(rows[0] || {});
-  ws['!cols'] = keys.map((k) => ({ wch: k === 'Descripción' || k === 'Motivo' ? 38 : 18 }));
+  const summaryKeys = Object.keys(summaryRows[0] || {});
+  wsSummary['!cols'] = summaryKeys.map((k) => ({
+    wch: k === 'Descripción' || k === 'Motivo' ? 42 : 18,
+  }));
+
+  const wsDetail = XLSX.utils.json_to_sheet(detailRows);
+  for (let r = 1; r <= detailRows.length; r++) {
+    const cellRef = XLSX.utils.encode_cell({ r, c: 6 });
+    const cell = wsDetail[cellRef];
+    if (cell) {
+      cell.t = 's';
+      cell.v = String(cell.v ?? '');
+      cell.z = '@';
+    }
+  }
+  const detailKeys = Object.keys(detailRows[0] || {});
+  wsDetail['!cols'] = detailKeys.map((k) => ({
+    wch: k === 'Descripción' || k === 'Motivo' ? 38 : 18,
+  }));
+
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Bajadas_Altura');
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Bajadas_Altura');
+  XLSX.utils.book_append_sheet(wb, wsDetail, 'Detalle_Lineas');
   XLSX.writeFile(wb, `bajadas_mulero_altura_${formatDateISO()}.xlsx`);
 }
 
