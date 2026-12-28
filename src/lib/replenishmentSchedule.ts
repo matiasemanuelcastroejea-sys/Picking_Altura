@@ -89,6 +89,8 @@ export interface ScopeProductSummary {
   subrubro: string;
   activePositions: InventoryItem[];
   totalStock: number;
+  isRestockAlert?: boolean;
+  earliestIngresoEpoch?: number | null;
   requiresLevel2: boolean;
   level2Positions: Array<{
     item: InventoryItem;
@@ -297,23 +299,25 @@ export function evaluateScopeProductsAndLevel2(
       }
     }
 
-    if (scope.onlyRestockAlerts && !targetCodesSet) {
-      let earliestActiveEpoch: number | null = null;
-      for (const pos of activePositions) {
-        const e = parseISODateToEpoch(pos['Fecha de Ingreso']);
-        if (e !== null && (earliestActiveEpoch === null || e < earliestActiveEpoch)) {
-          earliestActiveEpoch = e;
-        }
+    let earliestActiveEpoch: number | null = null;
+    for (const pos of activePositions) {
+      const e = parseISODateToEpoch(pos['Fecha de Ingreso']);
+      if (e !== null && (earliestActiveEpoch === null || e < earliestActiveEpoch)) {
+        earliestActiveEpoch = e;
       }
-      const hasOlderActive = activePositions.some((pos) => {
-        const e = parseISODateToEpoch(pos['Fecha de Ingreso']);
-        return e !== null && referenceEpoch - e > windowMs;
-      });
-      const isEarliestRecent =
-        earliestActiveEpoch !== null &&
-        referenceEpoch - earliestActiveEpoch >= 0 &&
-        referenceEpoch - earliestActiveEpoch <= windowMs;
-      if (!(isEarliestRecent && !hasOlderActive)) continue;
+    }
+    const hasOlderActive = activePositions.some((pos) => {
+      const e = parseISODateToEpoch(pos['Fecha de Ingreso']);
+      return e !== null && referenceEpoch - e > windowMs;
+    });
+    const isEarliestRecent =
+      earliestActiveEpoch !== null &&
+      referenceEpoch - earliestActiveEpoch >= 0 &&
+      referenceEpoch - earliestActiveEpoch <= windowMs;
+    const isRestockAlert = isEarliestRecent && !hasOlderActive;
+
+    if (scope.onlyRestockAlerts && !targetCodesSet && !isRestockAlert) {
+      continue;
     }
 
     const totalStock = activePositions.reduce((s, r) => s + r['Stock Actual'], 0);
@@ -364,10 +368,24 @@ export function evaluateScopeProductsAndLevel2(
       subrubro,
       activePositions,
       totalStock,
+      isRestockAlert,
+      earliestIngresoEpoch: earliestActiveEpoch,
       requiresLevel2: level2Positions.length > 0,
       level2Positions,
     });
   }
+
+  summaries.sort((a, b) => {
+    if (Boolean(a.isRestockAlert) !== Boolean(b.isRestockAlert)) {
+      return a.isRestockAlert ? -1 : 1;
+    }
+    if (a.isRestockAlert && b.isRestockAlert) {
+      const ea = a.earliestIngresoEpoch ?? 0;
+      const eb = b.earliestIngresoEpoch ?? 0;
+      if (ea !== eb) return eb - ea;
+    }
+    return a.descripcion.localeCompare(b.descripcion);
+  });
 
   return summaries;
 }

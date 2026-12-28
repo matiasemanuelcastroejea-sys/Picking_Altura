@@ -1,11 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { InventoryItem } from '../types';
-import { formatDateISO, parseISODateToEpoch } from './fifo';
-import {
-  classifyWarehouseZone,
-  extractPasilloNumber,
-  normalizeZoneText,
-} from './warehouseRules';
+import { compareFefoFifo, formatDateISO, parseISODateToEpoch } from './fifo';
+import { getNivelDisplayInfo, normalizeZoneText } from './warehouseRules';
 
 export interface ReplenishmentExportProductGroup {
   codigo: string;
@@ -15,6 +11,8 @@ export interface ReplenishmentExportProductGroup {
   rubro: string;
   subrubro: string;
   activePositions: InventoryItem[];
+  isRestockAlert?: boolean;
+  earliestIngresoEpoch?: number | null;
 }
 
 export interface ReplenishmentExportFilters {
@@ -27,20 +25,30 @@ export interface ReplenishmentExportFilters {
 }
 
 export interface ReplenishmentExcelRow {
+  Orden: number;
+  Estado: string;
+  Prioridad: string;
   Posición: string;
+  Nivel: string;
   Código: string;
   Descripción: string;
   Cantidad: number;
-  Prioridad?: string;
+  'Fecha Ingreso': string;
+  Vencimiento: string;
+  Respaldos?: string;
 }
 
-function getLocationSortRank(ubicacion: string): number {
-  const zone = classifyWarehouseZone(ubicacion);
-  const pasillo = extractPasilloNumber(ubicacion);
-  if (zone === 'PASILLO_1_7' && pasillo !== null) return pasillo; // 1..7
-  if (zone === 'PASILLO_8_11' && pasillo !== null) return 10 + pasillo; // 18..21
-  if (zone === 'DEPOSITO') return 100;
-  return 200;
+interface AggregatedPositionForSku {
+  ubicacion: string;
+  posicion: string;
+  posicionDisplay: string;
+  nivelLabel: string;
+  codigo: string;
+  descripcion: string;
+  cantidad: number;
+  representative: InventoryItem;
+  earliestIngreso: string;
+  earliestExpiry: string;
 }
 
 function sanitizeFileSlug(raw: string): string {
@@ -55,188 +63,246 @@ function sanitizeFileSlug(raw: string): string {
 }
 
 /**
- * Construye las filas del listado de Reposición para Excel con las columnas exactas solicitadas:
- * 1) Posición (agrupando juntos los productos de la misma posición)
- * 2) Código (en formato texto)
- * 3) Descripción (ordenado por descripción dentro de cada posición)
- * 4) Cantidad (unidades en esa posición)
- * 5) Prioridad (columna extra SOLO cuando algún producto del listado tiene 2 o más posiciones,
- *    aclarando cuál tiene prioridad #1 FIFO/FEFO y cuáles son respaldo)
+ * Para un producto dado, ordena estrictamente sus posiciones activas con la MISMA regla
+ * FEFO -> FIFO -> Pasillo antes que Depósito -> Nivel más accesible -> Menor stock de la app,
+ * y consolida lotes del mismo SKU dentro de la misma (Ubicación, Posición) preservando siempre
+ * el lote representante más prioritario.
+ */
+function buildOrderedPositionsForProduct(
+  product: ReplenishmentExportProductGroup
+): AggregatedPositionForSku[] {
+  const sortedActive = product.activePositions
+    .filter((pos) => pos['Stock Actual'] > 0)
+    .sort(compareFefoFifo);
+
+  if (sortedActive.length === 0) return [];
+
+  const byPosKey = new Map<string, AggregatedPositionForSku>();
+
+  for (const pos of sortedActive) {
+    const ubicacion = pos.Ubicación.trim();
+    const posicion = pos.Posicion.trim();
+    const posicionDisplay =
+      ubicacion && posicion ? `${ubicacion} · ${posicion}` : ubicacion || posicion;
+    const posKey = `${normalizeZoneText(ubicacion)}||${normalizeZoneText(posicion)}`;
+    const codigo = (pos.Código || product.codigo || '').trim();
+    const descripcion = (pos.Descripción || product.descripcion || '').trim();
+    const nivelLabel = getNivelDisplayInfo(pos.nivel, posicion).shortLabel;
+    const ingStr = (pos['Fecha de Ingreso'] || '').trim();
+    const expStr = (pos['Fecha de Vencimiento'] || '').trim();
+
+    const existing = byPosKey.get(posKey);
+    if (!existing) {
+      byPosKey.set(posKey, {
+        ubicacion,
+        posicion,
+        posicionDisplay,
+        nivelLabel,
+        codigo,
+        descripcion,
+        cantidad: pos['Stock Actual'],
+        representative: pos,
+        earliestIngreso: ingStr,
+        earliestExpiry: expStr,
+      });
+    } else {
+      existing.cantidad += pos['Stock Actual'];
+      if (compareFefoFifo(pos, existing.representative) < 0) {
+        existing.representative = pos;
+      }
+      const curIng = parseISODateToEpoch(existing.earliestIngreso);
+      const newIng = parseISODateToEpoch(ingStr);
+      if (newIng !== null && (curIng === null || newIng < curIng)) {
+        existing.earliestIngreso = ingStr;
+      }
+      const curExp = parseISODateToEpoch(existing.earliestExpiry);
+      const newExp = parseISODateToEpoch(expStr);
+      if (newExp !== null && (curExp === null || newExp < curExp)) {
+        existing.earliestExpiry = expStr;
+      }
+    }
+  }
+
+  return Array.from(byPosKey.values()).sort((a, b) =>
+    compareFefoFifo(a.representative, b.representative)
+  );
+}
+
+/**
+ * Ordena los productos exactamente igual que la vista de Reposición de la app:
+ * 1) Primero productos "Estaban en falta" (ingreso más reciente primero)
+ * 2) Luego el resto respetando el orden exacto de la app (FEFO/FIFO por producto y descripción)
+ */
+function sortProductsByAppPriority(
+  products: ReplenishmentExportProductGroup[]
+): Array<{
+  product: ReplenishmentExportProductGroup;
+  orderedPositions: AggregatedPositionForSku[];
+}> {
+  const prepared = products
+    .map((product, originalIndex) => {
+      const orderedPositions = buildOrderedPositionsForProduct(product);
+      return { product, orderedPositions, originalIndex };
+    })
+    .filter((entry) => entry.orderedPositions.length > 0);
+
+  prepared.sort((a, b) => {
+    const aAlert = Boolean(a.product.isRestockAlert);
+    const bAlert = Boolean(b.product.isRestockAlert);
+    if (aAlert !== bAlert) return aAlert ? -1 : 1;
+
+    if (aAlert && bAlert) {
+      const ea =
+        a.product.earliestIngresoEpoch ??
+        parseISODateToEpoch(a.orderedPositions[0].earliestIngreso) ??
+        0;
+      const eb =
+        b.product.earliestIngresoEpoch ??
+        parseISODateToEpoch(b.orderedPositions[0].earliestIngreso) ??
+        0;
+      if (ea !== eb) return eb - ea;
+    }
+
+    // Preservar el orden exacto que muestra la app en pantalla
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return prepared.map(({ product, orderedPositions }) => ({ product, orderedPositions }));
+}
+
+function getPriorityLabel(pos: AggregatedPositionForSku, rank: number): string {
+  if (rank === 1) {
+    return pos.earliestExpiry ? 'PRIORIDAD #1 (FEFO)' : 'PRIORIDAD #1 (FIFO)';
+  }
+  return `#${rank} Respaldo`;
+}
+
+/**
+ * Construye las filas de TODAS las posiciones respetando estrictamente la prioridad de la app:
+ * - Primero productos "Estaban en falta", luego el resto en el orden exacto de la app.
+ * - Para cada código SIEMPRE aparece primero su posición PRIORIDAD #1 (FEFO/FIFO),
+ *   seguida inmediatamente por sus respaldos #2, #3... en orden estricto compareFefoFifo.
  */
 export function buildReplenishmentExcelRows(
   products: ReplenishmentExportProductGroup[]
 ): ReplenishmentExcelRow[] {
-  interface AggregatedEntry {
-    ubicacion: string;
-    posicion: string;
-    posicionDisplay: string;
-    codigo: string;
-    skuKey: string;
-    descripcion: string;
-    cantidad: number;
-    bestFifoRank: number;
-    hasExpiry: boolean;
-    earliestIngresoEpoch: number | null;
-  }
+  const orderedProducts = sortProductsByAppPriority(products);
+  const rows: ReplenishmentExcelRow[] = [];
+  let orderCounter = 1;
 
-  const grouped = new Map<string, AggregatedEntry>();
-  const distinctPositionsBySku = new Map<string, Set<string>>();
+  for (const { product, orderedPositions } of orderedProducts) {
+    const estado = product.isRestockAlert ? 'EN FALTA · Reponer' : 'Normal';
 
-  for (const product of products) {
-    product.activePositions.forEach((pos, idx) => {
-      if (pos['Stock Actual'] <= 0) return;
-
-      const ubicacion = pos.Ubicación.trim();
-      const posicion = pos.Posicion.trim();
-      const posicionDisplay = ubicacion && posicion
-        ? `${ubicacion} · ${posicion}`
-        : ubicacion || posicion;
-      const codigo = (pos.Código || product.codigo || '').trim();
-      const descripcion = (pos.Descripción || product.descripcion || '').trim();
-      const fifoRank = idx + 1;
-
-      const skuKey = codigo
-        ? normalizeZoneText(codigo)
-        : `DESC::${normalizeZoneText(descripcion)}`;
-      const posKey = `${normalizeZoneText(ubicacion)}||${normalizeZoneText(posicion)}`;
-      const aggKey = `${posKey}||${skuKey}`;
-
-      let skuPositions = distinctPositionsBySku.get(skuKey);
-      if (!skuPositions) {
-        skuPositions = new Set();
-        distinctPositionsBySku.set(skuKey, skuPositions);
-      }
-      skuPositions.add(posKey);
-
-      const ingEpoch = parseISODateToEpoch(pos['Fecha de Ingreso'] || '');
-      const hasExpiry = Boolean((pos['Fecha de Vencimiento'] || '').trim());
-
-      const existing = grouped.get(aggKey);
-      if (!existing) {
-        grouped.set(aggKey, {
-          ubicacion,
-          posicion,
-          posicionDisplay,
-          codigo,
-          skuKey,
-          descripcion,
-          cantidad: pos['Stock Actual'],
-          bestFifoRank: fifoRank,
-          hasExpiry,
-          earliestIngresoEpoch: ingEpoch,
-        });
-      } else {
-        existing.cantidad += pos['Stock Actual'];
-        if (fifoRank < existing.bestFifoRank) {
-          existing.bestFifoRank = fifoRank;
-        }
-        if (hasExpiry) existing.hasExpiry = true;
-        if (
-          ingEpoch !== null &&
-          (existing.earliestIngresoEpoch === null || ingEpoch < existing.earliestIngresoEpoch)
-        ) {
-          existing.earliestIngresoEpoch = ingEpoch;
-        }
-      }
+    orderedPositions.forEach((pos, idx) => {
+      const rank = idx + 1;
+      rows.push({
+        Orden: orderCounter++,
+        Estado: estado,
+        Prioridad: getPriorityLabel(pos, rank),
+        Posición: pos.posicionDisplay,
+        Nivel: pos.nivelLabel,
+        Código: String(pos.codigo),
+        Descripción: pos.descripcion,
+        Cantidad: pos.cantidad,
+        'Fecha Ingreso': pos.earliestIngreso,
+        Vencimiento: pos.earliestExpiry,
+      });
     });
   }
 
-  const entries = Array.from(grouped.values());
+  return rows;
+}
 
-  // Determinar si algún producto del listado tiene 2 o más posiciones activas
-  let hasAnyMultiPositionSku = false;
-  for (const posSet of distinctPositionsBySku.values()) {
-    if (posSet.size >= 2) {
-      hasAnyMultiPositionSku = true;
-      break;
-    }
-  }
+/**
+ * Construye una vista limpia con ÚNICAMENTE la posición PRIORIDAD #1 (FEFO/FIFO)
+ * de cada producto, respetando exactamente la prioridad de la app.
+ */
+export function buildPrimaryOnlyExcelRows(
+  products: ReplenishmentExportProductGroup[]
+): ReplenishmentExcelRow[] {
+  const orderedProducts = sortProductsByAppPriority(products);
+  const rows: ReplenishmentExcelRow[] = [];
 
-  // Re-enumerar orden de prioridad real (1, 2, 3...) por SKU entre sus posiciones distintas
-  const positionRankByAggKey = new Map<string, number>();
-  const entriesBySku = new Map<string, AggregatedEntry[]>();
-  for (const e of entries) {
-    let list = entriesBySku.get(e.skuKey);
-    if (!list) {
-      list = [];
-      entriesBySku.set(e.skuKey, list);
-    }
-    list.push(e);
-  }
-  for (const [, list] of entriesBySku.entries()) {
-    list.sort((a, b) => {
-      if (a.bestFifoRank !== b.bestFifoRank) return a.bestFifoRank - b.bestFifoRank;
-      const ea = a.earliestIngresoEpoch ?? Number.MAX_SAFE_INTEGER;
-      const eb = b.earliestIngresoEpoch ?? Number.MAX_SAFE_INTEGER;
-      if (ea !== eb) return ea - eb;
-      return a.posicionDisplay.localeCompare(b.posicionDisplay, 'es', { numeric: true });
+  orderedProducts.forEach(({ product, orderedPositions }, idx) => {
+    const primary = orderedPositions[0];
+    if (!primary) return;
+
+    const backupPositions = orderedPositions.slice(1);
+    const backupUnits = backupPositions.reduce((sum, b) => sum + b.cantidad, 0);
+    const respaldosText =
+      backupPositions.length > 0
+        ? `${backupPositions.length} ${
+            backupPositions.length === 1 ? 'posición más' : 'posiciones más'
+          } (+${backupUnits.toLocaleString('es-AR')} u.)`
+        : 'Única posición';
+
+    rows.push({
+      Orden: idx + 1,
+      Estado: product.isRestockAlert ? 'EN FALTA · Reponer' : 'Normal',
+      Prioridad: getPriorityLabel(primary, 1),
+      Posición: primary.posicionDisplay,
+      Nivel: primary.nivelLabel,
+      Código: String(primary.codigo),
+      Descripción: primary.descripcion,
+      Cantidad: primary.cantidad,
+      'Fecha Ingreso': primary.earliestIngreso,
+      Vencimiento: primary.earliestExpiry,
+      Respaldos: respaldosText,
     });
-    list.forEach((entry, idx) => {
-      const key = `${normalizeZoneText(entry.ubicacion)}||${normalizeZoneText(entry.posicion)}||${entry.skuKey}`;
-      positionRankByAggKey.set(key, idx + 1);
-    });
-  }
-
-  // Orden estricto:
-  // 1) Agrupado por Posición (orden lógico de depósito: Pasillos 1..7 -> 8..11 -> Depósito -> Posición natural)
-  // 2) Ordenado por Descripción dentro de cada posición
-  // 3) Desempate por Código
-  entries.sort((a, b) => {
-    const rankA = getLocationSortRank(a.ubicacion);
-    const rankB = getLocationSortRank(b.ubicacion);
-    if (rankA !== rankB) return rankA - rankB;
-
-    const ubCmp = a.ubicacion.localeCompare(b.ubicacion, 'es', { numeric: true });
-    if (ubCmp !== 0) return ubCmp;
-
-    const posCmp = a.posicion.localeCompare(b.posicion, 'es', { numeric: true });
-    if (posCmp !== 0) return posCmp;
-
-    const descCmp = a.descripcion.localeCompare(b.descripcion, 'es', {
-      sensitivity: 'base',
-      numeric: true,
-    });
-    if (descCmp !== 0) return descCmp;
-
-    return a.codigo.localeCompare(b.codigo, 'es', { numeric: true });
   });
 
-  return entries.map((entry) => {
-    const skuPosCount = distinctPositionsBySku.get(entry.skuKey)?.size ?? 1;
-    const aggKey = `${normalizeZoneText(entry.ubicacion)}||${normalizeZoneText(entry.posicion)}||${entry.skuKey}`;
-    const priorityNum = positionRankByAggKey.get(aggKey) ?? 1;
+  return rows;
+}
 
-    const row: ReplenishmentExcelRow = {
-      Posición: entry.posicionDisplay,
-      Código: String(entry.codigo),
-      Descripción: entry.descripcion,
-      Cantidad: entry.cantidad,
-    };
+function buildStyledSheet(
+  rows: ReplenishmentExcelRow[],
+  headers: ReadonlyArray<keyof ReplenishmentExcelRow>
+): XLSX.WorkSheet {
+  const ws = XLSX.utils.json_to_sheet(rows, { header: [...headers] });
+  const codeColIdx = headers.indexOf('Código');
 
-    if (hasAnyMultiPositionSku) {
-      if (skuPosCount >= 2) {
-        row.Prioridad =
-          priorityNum === 1
-            ? entry.hasExpiry
-              ? 'PRIORIDAD #1 (FEFO)'
-              : 'PRIORIDAD #1 (FIFO)'
-            : `#${priorityNum} Respaldo`;
-      } else {
-        row.Prioridad = '';
+  // Forzar columna "Código" estrictamente como formato TEXTO para que Excel no convierta EAN a notación científica
+  if (codeColIdx >= 0) {
+    for (let r = 1; r <= rows.length; r++) {
+      const cellRef = XLSX.utils.encode_cell({ r, c: codeColIdx });
+      const cell = ws[cellRef];
+      if (cell) {
+        cell.t = 's';
+        cell.v = String(cell.v ?? '');
+        cell.z = '@';
       }
     }
+  }
 
-    return row;
+  ws['!cols'] = headers.map((key) => {
+    const maxLen = Math.max(
+      String(key).length,
+      ...rows.slice(0, 500).map((r) => String(r[key] ?? '').length)
+    );
+    return { wch: Math.min(Math.max(maxLen + 2, 10), 48) };
   });
+
+  if (rows.length > 0) {
+    const lastCol = XLSX.utils.encode_col(headers.length - 1);
+    ws['!autofilter'] = { ref: `A1:${lastCol}${rows.length + 1}` };
+  }
+
+  return ws;
 }
 
 export function exportReplenishmentExcel(
   products: ReplenishmentExportProductGroup[],
   filters: ReplenishmentExportFilters
-): { rowsCount: number; totalUnits: number; fileName: string; hasPriorityColumn: boolean } {
-  const rows = buildReplenishmentExcelRows(products);
-  const totalUnits = rows.reduce((sum, r) => sum + r.Cantidad, 0);
-  const hasPriorityColumn = rows.length > 0 && 'Prioridad' in rows[0];
+): {
+  rowsCount: number;
+  primaryRowsCount: number;
+  totalUnits: number;
+  fileName: string;
+  hasPriorityColumn: boolean;
+} {
+  const primaryRows = buildPrimaryOnlyExcelRows(products);
+  const allRows = buildReplenishmentExcelRows(products);
+  const totalUnits = allRows.reduce((sum, r) => sum + r.Cantidad, 0);
 
   const todayStamp = formatDateISO();
   const slugParts: string[] = [];
@@ -255,44 +321,43 @@ export function exportReplenishmentExcel(
     ? `reposicion_${suffix}_${todayStamp}.xlsx`
     : `reposicion_listado_${todayStamp}.xlsx`;
 
-  const headers = hasPriorityColumn
-    ? (['Posición', 'Código', 'Descripción', 'Cantidad', 'Prioridad'] as const)
-    : (['Posición', 'Código', 'Descripción', 'Cantidad'] as const);
+  const primaryHeaders: ReadonlyArray<keyof ReplenishmentExcelRow> = [
+    'Orden',
+    'Estado',
+    'Prioridad',
+    'Posición',
+    'Nivel',
+    'Código',
+    'Descripción',
+    'Cantidad',
+    'Fecha Ingreso',
+    'Vencimiento',
+    'Respaldos',
+  ];
 
-  const ws = XLSX.utils.json_to_sheet(rows, { header: [...headers] });
-
-  // Forzar columna B ("Código") estrictamente como formato TEXTO para que Excel no convierta códigos de barra a notación científica
-  for (let r = 1; r <= rows.length; r++) {
-    const cellRef = XLSX.utils.encode_cell({ r, c: 1 });
-    const cell = ws[cellRef];
-    if (cell) {
-      cell.t = 's';
-      cell.v = String(cell.v ?? '');
-      cell.z = '@';
-    }
-  }
-
-  ws['!cols'] = headers.map((key) => {
-    const maxLen = Math.max(
-      key.length,
-      ...rows.slice(0, 400).map((r) => String(r[key] ?? '').length)
-    );
-    return { wch: Math.min(Math.max(maxLen + 2, 12), 48) };
-  });
-
-  if (rows.length > 0) {
-    const lastCol = XLSX.utils.encode_col(headers.length - 1);
-    ws['!autofilter'] = { ref: `A1:${lastCol}${rows.length + 1}` };
-  }
+  const allHeaders: ReadonlyArray<keyof ReplenishmentExcelRow> = [
+    'Orden',
+    'Estado',
+    'Prioridad',
+    'Posición',
+    'Nivel',
+    'Código',
+    'Descripción',
+    'Cantidad',
+    'Fecha Ingreso',
+    'Vencimiento',
+  ];
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Reposicion');
+  XLSX.utils.book_append_sheet(wb, buildStyledSheet(primaryRows, primaryHeaders), 'Prioridad #1');
+  XLSX.utils.book_append_sheet(wb, buildStyledSheet(allRows, allHeaders), 'Todas las Posiciones');
   XLSX.writeFile(wb, fileName);
 
   return {
-    rowsCount: rows.length,
+    rowsCount: allRows.length,
+    primaryRowsCount: primaryRows.length,
     totalUnits,
     fileName,
-    hasPriorityColumn,
+    hasPriorityColumn: true,
   };
 }

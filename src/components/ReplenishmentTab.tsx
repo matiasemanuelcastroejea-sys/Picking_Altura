@@ -572,7 +572,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
 
   const handleDownloadReplenishmentExcel = () => {
     if (filteredProducts.length === 0) return;
-    const { rowsCount, totalUnits, hasPriorityColumn } = exportReplenishmentExcel(
+    const { rowsCount, primaryRowsCount, totalUnits } = exportReplenishmentExcel(
       filteredProducts,
       {
         marca: selectedMarca,
@@ -591,9 +591,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
     ].filter(Boolean);
     const scopeText = scopeParts.length > 0 ? ` (${scopeParts.join(' · ')})` : '';
     showSuccessToast(
-      `Excel descargado${scopeText}: ${rowsCount.toLocaleString('es-AR')} líneas agrupadas por posición (${totalUnits.toLocaleString('es-AR')} u.)${
-        hasPriorityColumn ? ' · con columna Prioridad' : ''
-      }.`
+      `Excel descargado${scopeText}: ${primaryRowsCount.toLocaleString('es-AR')} productos en "Prioridad #1" (FEFO/FIFO) y ${rowsCount.toLocaleString('es-AR')} líneas totales (${totalUnits.toLocaleString('es-AR')} u.).`
     );
   };
 
@@ -814,7 +812,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
                 Reposición de Góndola (FIFO)
               </h2>
               <p className="text-xs text-slate-500">
-                Filtros progresivos Marca → Submarca → Rubro → Sub Rubro · Programá reposiciones y descargá el Excel agrupado por posición
+                Filtros progresivos Marca → Submarca → Rubro → Sub Rubro · Programá reposiciones y descargá el Excel en orden estricto de prioridad FEFO/FIFO
               </p>
             </div>
           </div>
@@ -850,10 +848,10 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
               disabled={exportLinesCount === 0}
               onClick={handleDownloadReplenishmentExcel}
               className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors tabular-nums"
-              title="Descargar Excel con Posición (agrupada), Código (texto), Descripción, Cantidad y Prioridad"
+              title="Descargar Excel respetando el orden exacto de prioridad FEFO/FIFO (Hoja 1: Prioridad #1 · Hoja 2: Todas las Posiciones)"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>Descargar Excel ({exportLinesCount.toLocaleString('es-AR')})</span>
+              <span>Descargar Excel ({filteredProducts.length.toLocaleString('es-AR')} SKUs)</span>
             </button>
           </div>
         </div>
