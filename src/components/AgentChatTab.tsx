@@ -359,7 +359,7 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold leading-tight truncate text-[#1D1D1F]">
-              MAT IA · SGA
+              Mat IA · SGA
             </h2>
             <p className="text-[11px] truncate tabular-nums text-[#6E6E73]">
               {totalItemsCount.toLocaleString('es-AR')} registros · FEFO / FIFO + Escáner
@@ -632,7 +632,7 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
         isOpen={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={handleBarcodeScanned}
-        title="Escanear código para MAT IA"
+        title="Escanear código para Mat IA"
       />
     </div>
   );

@@ -131,7 +131,7 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
                     Sincronización directa sin duplicados
                   </p>
                   <p className="text-[11.5px] text-[#6E6E73] leading-snug mt-0.5">
-                    Trabajá en equipo desde celular o PC con escáner de códigos, Repositores, Mulero y MAT IA.
+                    Trabajá en equipo desde celular o PC con escáner de códigos, Repositores, Mulero y Mat IA.
                   </p>
                 </div>
               </div>

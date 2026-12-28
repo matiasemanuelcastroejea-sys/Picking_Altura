@@ -1524,7 +1524,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating MAT IA Chat Drawer + Bubble (available over any tab) */}
+      {/* Floating Mat IA Chat Drawer + Bubble (available over any tab) */}
       {sheetMeta && (
         <>
           <div
@@ -1532,7 +1532,7 @@ export default function App() {
               isAgentOpen ? 'flex' : 'hidden'
             } fixed bottom-36 md:bottom-24 right-3 md:right-6 left-3 sm:left-auto sm:w-[430px] h-[68dvh] max-h-[620px] z-40 rounded-2xl shadow-2xl border border-slate-200 bg-white overflow-hidden flex-col`}
             role="dialog"
-            aria-label="Chat de MAT IA"
+            aria-label="Chat de Mat IA"
           >
             <AgentChatTab
               getItems={getItems}
@@ -1556,18 +1556,18 @@ export default function App() {
                 ? 'bg-[#1D1D1F] hover:bg-[#2C2C2E] text-white border-black/15'
                 : 'bg-[#0071E3] hover:bg-[#0077ED] text-white border-white/20'
             }`}
-            title={isAgentOpen ? 'Cerrar MAT IA' : 'Abrir MAT IA'}
-            aria-label={isAgentOpen ? 'Cerrar MAT IA' : 'Abrir MAT IA'}
+            title={isAgentOpen ? 'Cerrar Mat IA' : 'Abrir Mat IA'}
+            aria-label={isAgentOpen ? 'Cerrar Mat IA' : 'Abrir Mat IA'}
           >
             {isAgentOpen ? (
               <>
                 <X className="w-4.5 h-4.5 shrink-0" />
-                <span>Cerrar MAT IA</span>
+                <span>Cerrar Mat IA</span>
               </>
             ) : (
               <>
                 <Bot className="w-4.5 h-4.5 shrink-0" />
-                <span>MAT IA</span>
+                <span>Mat IA</span>
               </>
             )}
           </button>
