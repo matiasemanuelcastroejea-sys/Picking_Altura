@@ -187,13 +187,37 @@ function buildSingleItemConfirmPayload(
   };
 }
 
+const ACTIVE_TAB_STORAGE_KEY = 'picking_de_altura_active_tab';
+
+function loadSavedActiveTab(): ActiveTab {
+  try {
+    const saved =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(ACTIVE_TAB_STORAGE_KEY)
+        : null;
+    if (
+      saved === 'buscador' ||
+      saved === 'reposicion' ||
+      saved === 'posicion' ||
+      saved === 'ubicar' ||
+      saved === 'control'
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'buscador';
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('buscador');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(loadSavedActiveTab);
   const [isAgentOpen, setIsAgentOpen] = useState(false);
 
   // Auth & Google Workspace connection state
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
+  const [needsTokenRenewal, setNeedsTokenRenewal] = useState(false);
   const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -272,11 +296,32 @@ export default function App() {
     }, 5500);
   }, []);
 
+  // Persistir pestaña activa para volver al mismo lugar si el celular recarga la app
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
+
   const handleAuthExpired = useCallback(
     (message?: string) => {
       invalidateAccessToken();
-      setNeedsAuth(true);
       setPendingConfirm(null);
+      // Si ya tenemos la planilla cargada en pantalla, no expulsamos al usuario:
+      // mostramos el banner de renovación en 1 clic para que no pierda su pantalla.
+      if (sheetMetaRef.current && itemsRef.current.length > 0) {
+        setNeedsTokenRenewal(true);
+        setAuthNotice(
+          message ||
+            'Pasó 1 hora y venció el permiso temporal de Google Sheets. Tocá "Renovar acceso" para seguir sin perder tu trabajo.'
+        );
+        return;
+      }
+      setNeedsAuth(true);
       setAuthNotice(
         message || 'Tu sesión de Google expiró. Volvé a iniciar sesión para continuar.'
       );
@@ -293,6 +338,7 @@ export default function App() {
       }
 
       setSheetError(null);
+      setNeedsTokenRenewal(false);
       if (sheetMetaRef.current) {
         setIsSyncing(true);
       } else {
@@ -363,24 +409,54 @@ export default function App() {
     [handleAuthExpired, setItemsSynced, setSheetMetaSynced, showNotice]
   );
 
-  // Firebase Auth listener (strictly gates app before sign-in; token stays in memory only)
+  // Firebase Auth listener con restauración automática del token persistido al volver de segundo plano
   useEffect(() => {
     const unsub = initAuth((user) => {
       setAuthUser(user);
       setIsCheckingAuth(false);
-      if (!user || !getAccessToken()) {
-        setIsLocalPreview((localActive) => {
-          if (!localActive) {
-            setNeedsAuth(true);
-            setItemsSynced([]);
-            setSheetMetaSynced(null);
+
+      if (user) {
+        const persistedToken = getAccessToken(user.email);
+        if (persistedToken) {
+          setNeedsAuth(false);
+          setNeedsTokenRenewal(false);
+          if (!sheetMetaRef.current) {
+            void loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, persistedToken, true);
           }
-          return localActive;
-        });
+          return;
+        }
+        // Usuario autenticado en Firebase pero token OAuth vencido (> 1 hora)
+        if (sheetMetaRef.current && itemsRef.current.length > 0) {
+          setNeedsTokenRenewal(true);
+          return;
+        }
       }
+
+      setIsLocalPreview((localActive) => {
+        if (!localActive) {
+          setNeedsAuth(true);
+          setItemsSynced([]);
+          setSheetMetaSynced(null);
+        }
+        return localActive;
+      });
     });
     return unsub;
-  }, [setItemsSynced, setSheetMetaSynced]);
+  }, [loadSelectedSpreadsheet, setItemsSynced, setSheetMetaSynced]);
+
+  // Al volver a abrir la app desde segundo plano, verificamos si el token sigue vigente sin cerrar la pantalla
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (isLocalPreview || needsAuth) return;
+      const validToken = getAccessToken(authUser?.email);
+      if (!validToken && sheetMetaRef.current) {
+        setNeedsTokenRenewal(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [authUser?.email, isLocalPreview, needsAuth]);
 
   const handleEnterLocalPreview = async () => {
     setIsLoadingDemo(true);
@@ -505,19 +581,27 @@ export default function App() {
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (loginHint?: string) => {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
-      const { user, accessToken } = await googleSignIn();
+      const { user, accessToken } = await googleSignIn(loginHint);
       setIsLocalPreview(false);
       setAuthUser(user);
       setNeedsAuth(false);
-      await loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, accessToken);
+      setNeedsTokenRenewal(false);
+      const isRenewal = Boolean(sheetMetaRef.current);
+      await loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, accessToken, isRenewal);
+      if (isRenewal) {
+        showNotice('success', 'Acceso a Google Sheets renovado correctamente.');
+      }
     } catch (err: unknown) {
-      setAuthNotice(
-        err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.'
-      );
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
+      setAuthNotice(msg);
+      if (sheetMetaRef.current) {
+        showNotice('error', msg);
+      }
     } finally {
       setIsSigningIn(false);
     }
@@ -529,6 +613,7 @@ export default function App() {
     }
     setIsLocalPreview(false);
     setNeedsAuth(true);
+    setNeedsTokenRenewal(false);
     setItemsSynced([]);
     setSheetMetaSynced(null);
     setPendingConfirm(null);
@@ -1191,6 +1276,29 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Non-destructive 1-tap token renewal banner (when 60-min OAuth token expires) */}
+      {needsTokenRenewal && !isLocalPreview && (
+        <div className="max-w-7xl mx-auto w-full px-3 sm:px-5 pt-3">
+          <div className="px-4 py-3 rounded-2xl border border-[#FFDBA3] bg-[#FFF9EF] text-[#592D00] text-xs sm:text-sm font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-[#C96A00] shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                El permiso temporal de 1 hora para escribir en Google Sheets venció. Tu pantalla sigue intacta: renovalo en un toque.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isSigningIn}
+              onClick={() => void handleGoogleSignIn(authUser?.email ?? undefined)}
+              className="min-h-[34px] px-3.5 rounded-xl bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSigningIn ? 'animate-spin' : ''}`} />
+              <span>{isSigningIn ? 'Renovando...' : 'Renovar acceso'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Non-intrusive notification banner */}
       {notice && (
