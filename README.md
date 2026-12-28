@@ -17,7 +17,7 @@ Aplicación completa de gestión de depósito y picking en altura (portada ínte
 1. Importá el repositorio `matiasemanuelcastroejea-sys/Picking_Altura` en [vercel.com/new](https://vercel.com/new) (Framework Preset: **Vite**).
 2. En **Vercel → Settings → Environment Variables**, agregá:
    - `GEMINI_API_KEY`: tu API Key de Google AI Studio (activa el **Agente IA** en `/api/agent/turn`).
-   - *(Opcional)* `GEMINI_MODEL=gemini-2.5-flash`
+   - *(Opcional)* `GEMINI_MODEL=gemini-3.5-flash-lite`
    - *(Opcional)* `VITE_GOOGLE_SPREADSHEET_ID=19D1RyDKNT4mt1FtMUPmZCO9eBmUCMamHk7cl58Zne0M` (ya viene configurada por defecto).
 3. En **Firebase Console** (`gen-lang-client-0730138649` → Authentication → Settings → **Authorized domains**), agregá tu dominio de Vercel (ej. `picking-altura.vercel.app`) para habilitar el botón **Continuar con Google**.
 
