@@ -14,7 +14,6 @@ import {
   LayoutDashboard,
   RefreshCw,
   LogOut,
-  ChevronDown,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -50,9 +49,7 @@ import {
 import {
   appendItemsBatchToGoogleSheet,
   appendLoweringLogToGoogleSheet,
-  findPreferredSpreadsheet,
   isGoogleAuthExpiredError,
-  listDriveSpreadsheets,
   loadSpreadsheetData,
   PROJECT_SPREADSHEET_ID,
   replaceAllInventoryInGoogleSheet,
@@ -60,7 +57,6 @@ import {
   syncItemToGoogleSheet,
   syncReplenishmentScheduleToGoogleSheet,
   syncSkuUxbToGoogleSheet,
-  type DriveSpreadsheetFile,
   type SheetConnectionMeta,
 } from './lib/googleSheets';
 import {
@@ -73,15 +69,12 @@ import {
   SheetWriteConfirmModal,
   type SheetWriteConfirmPayload,
 } from './components/SheetWriteConfirmModal';
-import { SpreadsheetPickerModal } from './components/SpreadsheetPickerModal';
 import { AgentChatTab } from './components/AgentChatTab';
 import { PositionControlTab } from './components/PositionControlTab';
 import { PutawayExcelTab } from './components/PutawayExcelTab';
 import { ReplenishmentTab } from './components/ReplenishmentTab';
 import { StockSearchTab } from './components/StockSearchTab';
 import { ControlPanelTab } from './components/ControlPanelTab';
-
-const SAVED_SPREADSHEET_ID_KEY = 'picking_de_altura_google_sheet_id';
 
 interface ImportNotice {
   type: 'success' | 'error';
@@ -92,26 +85,6 @@ interface PendingConfirmJob {
   payload: SheetWriteConfirmPayload;
   execute: () => Promise<void>;
   cancel: () => void;
-}
-
-function getSavedSpreadsheetId(): string | null {
-  try {
-    return typeof localStorage !== 'undefined'
-      ? localStorage.getItem(SAVED_SPREADSHEET_ID_KEY)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveSpreadsheetId(id: string): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SAVED_SPREADSHEET_ID_KEY, id);
-    }
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 function buildSingleItemConfirmPayload(
@@ -247,10 +220,6 @@ export default function App() {
   const [sheetMeta, setSheetMeta] = useState<SheetConnectionMeta | null>(null);
   const sheetMetaRef = useRef<SheetConnectionMeta | null>(null);
 
-  const [driveFiles, setDriveFiles] = useState<DriveSpreadsheetFile[]>([]);
-  const [isLoadingDriveFiles, setIsLoadingDriveFiles] = useState(false);
-  const [showSheetPicker, setShowSheetPicker] = useState(false);
-
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
@@ -307,7 +276,6 @@ export default function App() {
     (message?: string) => {
       invalidateAccessToken();
       setNeedsAuth(true);
-      setShowSheetPicker(false);
       setPendingConfirm(null);
       setAuthNotice(
         message || 'Tu sesión de Google expiró. Volvé a iniciar sesión para continuar.'
@@ -333,7 +301,6 @@ export default function App() {
 
       try {
         const loaded = await loadSpreadsheetData(token, spreadsheetId);
-        saveSpreadsheetId(spreadsheetId);
         setSheetMetaSynced(loaded.meta);
         setItemsSynced(loaded.items);
         setPositionCatalog(loaded.positionCatalog);
@@ -351,7 +318,6 @@ export default function App() {
           setScheduledReplenishments(cached.plans);
           setExternalReplenisherRules(cached.externalRules);
         }
-        setShowSheetPicker(false);
 
         if (!silentBanner) {
           const withUxb = loaded.items.filter((r) => (r.unidadesPorBulto ?? 0) > 0).length;
@@ -395,40 +361,6 @@ export default function App() {
       }
     },
     [handleAuthExpired, setItemsSynced, setSheetMetaSynced, showNotice]
-  );
-
-  const discoverAndLoadSpreadsheet = useCallback(
-    async (token: string) => {
-      setIsLoadingDriveFiles(true);
-      setIsLoadingSheet(true);
-      setSheetError(null);
-      try {
-        const files = await listDriveSpreadsheets(token);
-        setDriveFiles(files);
-
-        const preferred = findPreferredSpreadsheet(files, getSavedSpreadsheetId());
-        if (preferred) {
-          await loadSelectedSpreadsheet(preferred.id, token);
-        } else {
-          setIsLoadingSheet(false);
-          setShowSheetPicker(true);
-        }
-      } catch (err: unknown) {
-        setIsLoadingSheet(false);
-        if (isGoogleAuthExpiredError(err)) {
-          handleAuthExpired(err instanceof Error ? err.message : undefined);
-          return;
-        }
-        setSheetError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudieron listar tus planillas de Google Drive.'
-        );
-      } finally {
-        setIsLoadingDriveFiles(false);
-      }
-    },
-    [handleAuthExpired, loadSelectedSpreadsheet]
   );
 
   // Firebase Auth listener (strictly gates app before sign-in; token stays in memory only)
@@ -581,7 +513,7 @@ export default function App() {
       setIsLocalPreview(false);
       setAuthUser(user);
       setNeedsAuth(false);
-      await discoverAndLoadSpreadsheet(accessToken);
+      await loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, accessToken);
     } catch (err: unknown) {
       setAuthNotice(
         err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.'
@@ -599,41 +531,8 @@ export default function App() {
     setNeedsAuth(true);
     setItemsSynced([]);
     setSheetMetaSynced(null);
-    setDriveFiles([]);
-    setShowSheetPicker(false);
     setPendingConfirm(null);
     setAuthNotice(null);
-  };
-
-  const handleRefreshDriveList = async () => {
-    const token = getAccessToken();
-    if (!token) {
-      handleAuthExpired();
-      return;
-    }
-    setIsLoadingDriveFiles(true);
-    try {
-      const files = await listDriveSpreadsheets(token);
-      setDriveFiles(files);
-    } catch (err: unknown) {
-      if (isGoogleAuthExpiredError(err)) {
-        handleAuthExpired(err instanceof Error ? err.message : undefined);
-        return;
-      }
-      showNotice(
-        'error',
-        err instanceof Error ? err.message : 'No se pudo actualizar la lista de Google Drive.'
-      );
-    } finally {
-      setIsLoadingDriveFiles(false);
-    }
-  };
-
-  const handleOpenPicker = () => {
-    setShowSheetPicker(true);
-    if (driveFiles.length === 0) {
-      void handleRefreshDriveList();
-    }
   };
 
   const requestConfirmedSheetWrite = useCallback(
@@ -1183,15 +1082,9 @@ export default function App() {
               <h1 className="text-sm sm:text-[15px] font-semibold tracking-[-0.02em] leading-none truncate text-[#1D1D1F]">
                 Picking de Altura
               </h1>
-              <button
-                type="button"
-                onClick={isLocalPreview ? () => void handleGoogleSignIn() : handleOpenPicker}
-                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#6E6E73] hover:text-[#0071E3] font-medium max-w-[165px] sm:max-w-[220px] truncate transition-colors"
-                title={
-                  isLocalPreview
-                    ? 'Conectar con Google Sheets en vivo'
-                    : 'Cambiar planilla de Google Drive'
-                }
+              <div
+                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#6E6E73] font-medium max-w-[165px] sm:max-w-[220px] truncate"
+                title="Planilla fija conectada: Picking_Altura_2.7"
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -1199,10 +1092,9 @@ export default function App() {
                   }`}
                 />
                 <span className="truncate">
-                  {sheetMeta ? sheetMeta.spreadsheetTitle : 'Elegir planilla'}
+                  {sheetMeta ? sheetMeta.spreadsheetTitle : 'Picking_Altura_2.7'}
                 </span>
-                <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
-              </button>
+              </div>
             </div>
           </div>
 
@@ -1346,47 +1238,51 @@ export default function App() {
           <div className="max-w-md mx-auto mt-16 bg-white rounded-2xl border border-red-200 p-6 text-center space-y-3">
             <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
             <h2 className="text-base font-bold text-slate-900">
-              No se pudo conectar con la planilla
+              No se pudo conectar con Picking_Altura_2.7
             </h2>
             <p className="text-sm text-slate-600">{sheetError}</p>
             <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
               <button
                 type="button"
-                onClick={handleOpenPicker}
-                className="min-h-[44px] px-5 rounded-xl bg-slate-900 text-white text-sm font-bold"
+                onClick={() => {
+                  const token = getAccessToken();
+                  if (token) void loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, token);
+                  else handleAuthExpired();
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-[#0071E3] hover:bg-[#0077ED] text-white text-sm font-semibold"
               >
-                Elegir otra planilla
+                Reintentar conexión
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const token = getAccessToken();
-                  if (token) void discoverAndLoadSpreadsheet(token);
-                  else handleAuthExpired();
-                }}
-                className="min-h-[44px] px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-bold"
+                onClick={() => void handleLogout()}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-semibold"
               >
-                Reintentar
+                Volver al inicio
               </button>
             </div>
           </div>
         ) : !sheetMeta ? (
           <div className="max-w-md mx-auto mt-16 bg-white rounded-2xl border border-slate-200 p-7 text-center space-y-4">
-            <FileSpreadsheet className="w-10 h-10 text-emerald-600 mx-auto" />
+            <FileSpreadsheet className="w-10 h-10 text-[#0071E3] mx-auto" />
             <div className="space-y-1">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Seleccioná tu planilla de depósito
+              <h2 className="text-base font-bold text-slate-900">
+                Conectando con Picking_Altura_2.7
               </h2>
               <p className="text-xs text-slate-600">
-                Elegí <span className="font-mono font-semibold">Picking_Altura_2.7</span> desde tu Google Drive para empezar a operar en vivo.
+                Tocá el botón para cargar tu planilla vinculada directamente.
               </p>
             </div>
             <button
               type="button"
-              onClick={handleOpenPicker}
-              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold"
+              onClick={() => {
+                const token = getAccessToken();
+                if (token) void loadSelectedSpreadsheet(PROJECT_SPREADSHEET_ID, token);
+                else handleAuthExpired();
+              }}
+              className="min-h-[44px] px-5 rounded-xl bg-[#0071E3] hover:bg-[#0077ED] text-white text-sm font-semibold"
             >
-              Abrir selector de planillas
+              Cargar Picking_Altura_2.7
             </button>
           </div>
         ) : (
@@ -1550,18 +1446,6 @@ export default function App() {
           })}
         </div>
       </nav>
-
-      {/* Spreadsheet Picker Modal */}
-      <SpreadsheetPickerModal
-        isOpen={showSheetPicker}
-        files={driveFiles}
-        selectedId={sheetMeta?.spreadsheetId ?? null}
-        isLoadingFiles={isLoadingDriveFiles}
-        canClose={Boolean(sheetMeta)}
-        onSelect={(file) => void loadSelectedSpreadsheet(file.id)}
-        onRefreshList={() => void handleRefreshDriveList()}
-        onClose={() => setShowSheetPicker(false)}
-      />
 
       {/* Explicit Confirmation Modal before EVERY Google Sheets write */}
       <SheetWriteConfirmModal

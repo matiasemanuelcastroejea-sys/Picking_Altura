@@ -66,13 +66,13 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
             </div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#0071E3]/[0.09] text-[#0071E3] text-[11px] font-semibold tracking-tight">
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Google Drive + Google Sheets</span>
+              <span>Conexión directa · Solo Picking_Altura_2.7</span>
             </div>
             <h2 className="text-[22px] font-bold tracking-[-0.03em] leading-tight text-[#1D1D1F]">
               Conectá Picking_Altura_2.7
             </h2>
             <p className="text-[13px] text-[#6E6E73] leading-snug max-w-sm mx-auto">
-              Iniciá sesión con tu cuenta de Google para operar en vivo sobre tu planilla de depósito.
+              Iniciá sesión con Google para abrir directamente esta planilla sin listar otros archivos de tu Drive.
             </p>
           </div>
 

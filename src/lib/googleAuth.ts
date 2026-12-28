@@ -11,7 +11,6 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const GOOGLE_WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive.metadata.readonly',
 ] as const;
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -53,7 +52,7 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
     const accessToken = credential?.accessToken;
     if (!accessToken) {
       throw new Error(
-        'Google no devolvió un token de acceso válido para Google Drive y Google Sheets. Intentá iniciar sesión nuevamente.'
+        'Google no devolvió un token de acceso válido para Google Sheets. Intentá iniciar sesión nuevamente.'
       );
     }
     cachedAccessToken = accessToken;
