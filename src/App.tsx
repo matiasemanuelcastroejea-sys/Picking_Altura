@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
-  Boxes,
   Download,
   Upload,
   Search,
@@ -1160,12 +1159,14 @@ export default function App() {
         <div className="max-w-7xl mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Brand & Connected Sheet */}
           <div className="flex items-center gap-2.5 min-w-0 shrink">
-            <div className="w-8 h-8 rounded-[10px] bg-gradient-to-b from-[#1D1D1F] to-[#3A3A3C] text-white flex items-center justify-center shadow-xs shrink-0">
-              <Boxes className="w-4 h-4" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="SGA - Gestión de Almacén"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-contain shrink-0 shadow-xs"
+            />
             <div className="min-w-0">
               <h1 className="text-sm sm:text-[15px] font-semibold tracking-[-0.02em] leading-none truncate text-[#1D1D1F]">
-                Picking de Altura
+                SGA - Gestión de Almacén
               </h1>
               <div
                 className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#6E6E73] font-medium max-w-[165px] sm:max-w-[220px] truncate"

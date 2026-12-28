@@ -9,7 +9,7 @@
       "destination": "/api/$1"
     },
     {
-      "source": "/((?!api/|assets/|data/|favicon).*)",
+      "source": "/((?!api/|assets/|data/|favicon|logo\\.png|apple-touch-icon|icon-|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

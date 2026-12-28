@@ -1485,7 +1485,7 @@ export function exportPutawayLabelsExcel(
     const posicion = selected ? selected.posicion : row.customPosicion.trim().toUpperCase() || 'A DEFINIR';
     const baseRow = cardAoA.length;
 
-    cardAoA.push([`ETIQUETA DE INGRESO #${idx + 1} — PICKING DE ALTURA`, '', '', '']);
+    cardAoA.push([`ETIQUETA DE INGRESO #${idx + 1} — SGA - GESTIÓN DE ALMACÉN`, '', '', '']);
     cardAoA.push(['UBICACIÓN', ubicacion, 'POSICIÓN', posicion]);
     cardAoA.push(['CÓDIGO DE BARRAS', row.codigo, 'FECHA DE INGRESO', fechaIngreso]);
     cardAoA.push(['DESCRIPCIÓN', row.descripcion || 'Sin descripción', '', '']);

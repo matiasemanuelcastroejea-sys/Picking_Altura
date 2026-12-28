@@ -113,7 +113,7 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
       id: 'welcome',
       role: 'assistant',
       text:
-        'Listo para analizar y operar toda tu base de **Picking de Altura**.\n\n- **Análisis completo y recomendaciones:** reviso FIFO, nichos, vencimientos, rotación, posiciones libres, provisorias y bajadas de altura.\n- **Traslados en bloque:** pedime *"mové todo lo de PASILLO X · POSICIÓN Y a PASILLO Z · POSICIÓN W"* y lo hago en una sola confirmación.\n- **Picking y stock:** escaneá un código, sacá foto o consultá cualquier marca, rubro o artículo.',
+        'Listo para analizar y operar toda tu base de **SGA - Gestión de Almacén**.\n\n- **Análisis completo y recomendaciones:** reviso FIFO, nichos, vencimientos, rotación, posiciones libres, provisorias y bajadas de altura.\n- **Traslados en bloque:** pedime *"mové todo lo de PASILLO X · POSICIÓN Y a PASILLO Z · POSICIÓN W"* y lo hago en una sola confirmación.\n- **Picking y stock:** escaneá un código, sacá foto o consultá cualquier marca, rubro o artículo.',
       timestamp: formatTimestamp().slice(11, 16),
     },
   ]);
@@ -359,7 +359,7 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold leading-tight truncate text-[#1D1D1F]">
-              Agente IA · Picking de Altura
+              Agente IA · SGA
             </h2>
             <p className="text-[11px] truncate tabular-nums text-[#6E6E73]">
               {totalItemsCount.toLocaleString('es-AR')} registros · FEFO / FIFO + Escáner
