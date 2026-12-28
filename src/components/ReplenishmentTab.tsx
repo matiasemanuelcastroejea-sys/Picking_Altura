@@ -45,6 +45,7 @@ import {
   getTomorrowISO,
 } from '../lib/replenishmentSchedule';
 import { isSheetWriteCancelled, putInventoryItem } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import {
   buildDepositoWithdrawalAlertMotivo,
   DEPOSITO_WITHDRAWAL_REASONS,
@@ -221,6 +222,18 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
           : {}),
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Reposición',
+        accion: 'Retiro de stock',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: -unitsToDeduct,
+        detalle: `Restante: ${remaining} u.${bultoDetail}${
+          fromDeposito ? ' · Retiro Depósito' : ''
+        }`,
+      });
       onUpsertItem(saved);
       if (resolvedUxb > 0 && resolvedUxb !== (pos.unidadesPorBulto ?? 0)) {
         await onUpdateUnitsPerCase(pos.Código, resolvedUxb);
@@ -590,6 +603,13 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
       selectedSubrubro,
     ].filter(Boolean);
     const scopeText = scopeParts.length > 0 ? ` (${scopeParts.join(' · ')})` : '';
+    logUserActivity({
+      modulo: 'Reposición',
+      accion: 'Descargar Excel',
+      descripcion: scopeParts.length > 0 ? scopeParts.join(' · ') : 'Listado completo',
+      cantidad: primaryRowsCount,
+      detalle: `${primaryRowsCount} SKUs Prioridad #1 · ${rowsCount} líneas (${totalUnits.toLocaleString('es-AR')} u.)`,
+    });
     showSuccessToast(
       `Excel descargado${scopeText}: ${primaryRowsCount.toLocaleString('es-AR')} productos en "Prioridad #1" (FEFO/FIFO) y ${rowsCount.toLocaleString('es-AR')} líneas totales (${totalUnits.toLocaleString('es-AR')} u.).`
     );
@@ -623,6 +643,13 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
         creadaEn: formatTimestamp(),
       };
       await onSaveSchedule([newPlan, ...scheduledReplenishments], externalReplenisherRules);
+      logUserActivity({
+        modulo: 'Reposición',
+        accion: 'Programar reposición',
+        descripcion: formatScopeLabel(newPlan),
+        cantidad: filteredProducts.length,
+        detalle: `${newPlan.fechaProgramada} · ${getShiftLabel(newPlan.turno)} · ${newPlan.responsable}`,
+      });
       setShowScheduleForm(false);
       setSchedNotas('');
       showSuccessToast(
@@ -641,6 +668,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
     setIsSavingSchedule(true);
     try {
       const effNiv = getEffectiveNivel(pos.nivel, pos.Posicion);
+      const posSpec = `${pos.Ubicación.trim()} · ${pos.Posicion.trim()}`;
       const newPlan: ScheduledReplenishment = {
         id: `urg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         fechaProgramada: getTodayISO(),
@@ -653,6 +681,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
         subrubro: pos['SUB RUBRO'] || '',
         onlyRestockAlerts: false,
         codigosEspecificos: pos.Código ? [pos.Código.trim()] : [],
+        posicionesEspecificas: [posSpec],
         notas: `Bajada urgente solicitada para ${pos.Ubicación} · ${pos.Posicion} (${pos.Descripción})`,
         estado: 'PROGRAMADA',
         bajadasConfirmadas: [],
@@ -660,8 +689,18 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
         esUrgente: true,
       };
       await onSaveSchedule([newPlan, ...scheduledReplenishments], externalReplenisherRules);
+      logUserActivity({
+        modulo: 'Reposición',
+        accion: 'Pedir bajada urgente',
+        ubicacion: pos.Ubicación,
+        posicion: pos.Posicion,
+        codigo: pos.Código,
+        descripcion: pos.Descripción,
+        cantidad: pos['Stock Actual'],
+        detalle: `Solicitud puntual de bajada (${effNiv !== null ? `Nivel ${effNiv}` : 'Altura'})`,
+      });
       showSuccessToast(
-        `Alerta URGENTE de bajada (${effNiv !== null ? `Nivel ${effNiv}` : 'Altura'}) enviada a Control para ${pos.Ubicación} · ${pos.Posicion} (${pos.Descripción}).`
+        `Alerta URGENTE de bajada (${effNiv !== null ? `Nivel ${effNiv}` : 'Altura'}) enviada a Control únicamente para ${posSpec} (${pos.Descripción}).`
       );
     } finally {
       setIsSavingSchedule(false);

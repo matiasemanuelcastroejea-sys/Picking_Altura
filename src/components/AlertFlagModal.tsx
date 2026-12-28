@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import type { InventoryItem } from '../types';
 import { formatTimestamp } from '../lib/fifo';
 import { isSheetWriteCancelled, putInventoryItem } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import { isDepositoWithdrawalAlert } from '../lib/warehouseRules';
 
 interface AlertFlagModalProps {
@@ -83,6 +84,16 @@ export const AlertFlagModal: React.FC<AlertFlagModalProps> = ({ item, onClose, o
         alertaFecha: item.alertaActiva && item.alertaFecha ? item.alertaFecha : formatTimestamp(),
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Control',
+        accion: item.alertaActiva ? 'Actualizar alerta' : 'Crear alerta',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: saved['Stock Actual'],
+        detalle: combinedMotivo,
+      });
       onSaved(saved, 'activated');
       onClose();
     } catch (err: unknown) {
@@ -104,6 +115,16 @@ export const AlertFlagModal: React.FC<AlertFlagModalProps> = ({ item, onClose, o
         alertaFecha: '',
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Control',
+        accion: 'Resolver alerta',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: saved['Stock Actual'],
+        detalle: item.alertaMotivo || 'Alerta marcada como resuelta',
+      });
       onSaved(saved, 'resolved');
       onClose();
     } catch (err: unknown) {

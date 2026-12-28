@@ -1,4 +1,5 @@
 import type {
+  ActivityLogEntry,
   ExternalReplenisherRule,
   InventoryItem,
   LoweringLogEntry,
@@ -27,6 +28,7 @@ import {
   SCHEDULE_SHEET_TITLE,
   serializeScheduleToSheetRows,
 } from './replenishmentSchedule';
+import { ACTIVITY_LOG_HEADERS, ACTIVITY_LOG_SHEET_TITLE } from './activityLog';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -100,6 +102,7 @@ export interface SheetConnectionMeta {
   positionsSheetTitle?: string;
   scheduleSheetTitle?: string;
   loweringLogSheetTitle?: string;
+  activityLogSheetTitle?: string;
   allSheetTitles: string[];
 }
 
@@ -405,6 +408,7 @@ export async function loadSpreadsheetData(
   let positionsSheetTitle: string | undefined;
   let scheduleSheetTitle: string | undefined;
   let loweringLogSheetTitle: string | undefined;
+  let activityLogSheetTitle: string | undefined;
   let scheduledReplenishments: ScheduledReplenishment[] = [];
   let externalReplenisherRules: ExternalReplenisherRule[] = [];
   let articlesSheetTitle: string | undefined;
@@ -430,6 +434,14 @@ export async function loadSpreadsheetData(
       /registro.*bajad/i.test(sec.title)
     ) {
       loweringLogSheetTitle = sec.title;
+      continue;
+    }
+
+    if (
+      sec.title.trim().toLowerCase() === ACTIVITY_LOG_SHEET_TITLE.toLowerCase() ||
+      /registro.*activid/i.test(sec.title)
+    ) {
+      activityLogSheetTitle = sec.title;
       continue;
     }
 
@@ -518,6 +530,7 @@ export async function loadSpreadsheetData(
     positionsSheetTitle,
     scheduleSheetTitle,
     loweringLogSheetTitle,
+    activityLogSheetTitle,
     allSheetTitles: sheetTitles,
   };
 
@@ -1240,7 +1253,7 @@ export async function syncReplenishmentScheduleToGoogleSheet(
     }
   }
 
-  const clearRange = encodeURIComponent(formatSheetRange(targetTitle, 'A1:S'));
+  const clearRange = encodeURIComponent(formatSheetRange(targetTitle, 'A1:T'));
   await workspaceFetch(
     `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${clearRange}:clear`,
     token,
@@ -1248,7 +1261,7 @@ export async function syncReplenishmentScheduleToGoogleSheet(
   );
 
   const rows = serializeScheduleToSheetRows(plans, externalRules);
-  const writeRange = encodeURIComponent(formatSheetRange(targetTitle, `A1:S${rows.length}`));
+  const writeRange = encodeURIComponent(formatSheetRange(targetTitle, `A1:T${rows.length}`));
   await workspaceFetch(
     `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${writeRange}?valueInputOption=RAW`,
     token,
@@ -1334,6 +1347,88 @@ export async function appendLoweringLogToGoogleSheet(
   ];
 
   const appendRange = encodeURIComponent(formatSheetRange(targetTitle, 'A:P'));
+  await workspaceFetch(
+    `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [rowValues] }),
+    }
+  );
+}
+
+/**
+ * Registra en una hoja dedicada (`Registro_Actividad`) dentro de la misma planilla de Google Drive
+ * cada acción relevante ejecutada por los usuarios (egresos, ingresos, ediciones, traslados,
+ * cargas por Excel, alertas, bajadas en altura, programación y exportaciones de reposición, etc.).
+ */
+export async function appendActivityLogToGoogleSheet(
+  token: string,
+  meta: SheetConnectionMeta,
+  entry: ActivityLogEntry
+): Promise<void> {
+  let targetTitle = meta.activityLogSheetTitle;
+
+  if (!targetTitle) {
+    const existing = meta.allSheetTitles.find(
+      (t) =>
+        t.trim().toLowerCase() === ACTIVITY_LOG_SHEET_TITLE.toLowerCase() ||
+        /registro.*activid/i.test(t)
+    );
+    if (existing) {
+      targetTitle = existing;
+      meta.activityLogSheetTitle = existing;
+    } else {
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}:batchUpdate`,
+        token,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requests: [
+              {
+                addSheet: {
+                  properties: {
+                    title: ACTIVITY_LOG_SHEET_TITLE,
+                  },
+                },
+              },
+            ],
+          }),
+        }
+      );
+      targetTitle = ACTIVITY_LOG_SHEET_TITLE;
+      meta.activityLogSheetTitle = ACTIVITY_LOG_SHEET_TITLE;
+      meta.allSheetTitles.push(ACTIVITY_LOG_SHEET_TITLE);
+
+      const headerRange = encodeURIComponent(formatSheetRange(targetTitle, 'A1:L1'));
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${headerRange}?valueInputOption=RAW`,
+        token,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: [[...ACTIVITY_LOG_HEADERS]] }),
+        }
+      );
+    }
+  }
+
+  const rowValues: Array<string | number> = [
+    entry.fecha,
+    entry.hora,
+    entry.usuario,
+    entry.cuentaGoogle,
+    entry.modulo,
+    entry.accion,
+    entry.ubicacion,
+    entry.posicion,
+    entry.codigo,
+    entry.descripcion,
+    entry.cantidad,
+    entry.detalle,
+  ];
+
+  const appendRange = encodeURIComponent(formatSheetRange(targetTitle, 'A:L'));
   await workspaceFetch(
     `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     token,

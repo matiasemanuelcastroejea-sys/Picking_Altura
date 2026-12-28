@@ -46,6 +46,7 @@ import {
   logout,
 } from './lib/googleAuth';
 import {
+  appendActivityLogToGoogleSheet,
   appendItemsBatchToGoogleSheet,
   appendLoweringLogToGoogleSheet,
   isGoogleAuthExpiredError,
@@ -58,6 +59,7 @@ import {
   syncSkuUxbToGoogleSheet,
   type SheetConnectionMeta,
 } from './lib/googleSheets';
+import { logUserActivity, registerActivityLogSink } from './lib/activityLog';
 import {
   buildLevel2MuleroAlerts,
   groupLevel2AlertsByPosition,
@@ -1055,6 +1057,16 @@ export default function App() {
           usuario,
           cuentaGoogle,
         });
+        logUserActivity({
+          modulo: 'Bajada en Altura',
+          accion: entry.accion,
+          ubicacion: entry.ubicacion,
+          posicion: entry.posicion,
+          codigo: entry.codigo,
+          descripcion: entry.descripcion,
+          cantidad: entry.cantidad,
+          detalle: `${entry.turno} · ${entry.responsable} · ${entry.motivo}`,
+        });
       } catch (err: unknown) {
         if (isGoogleAuthExpiredError(err)) {
           handleAuthExpired(err instanceof Error ? err.message : undefined);
@@ -1065,6 +1077,43 @@ export default function App() {
     },
     [authUser, handleAuthExpired]
   );
+
+  useEffect(() => {
+    registerActivityLogSink(async (input) => {
+      const meta = sheetMetaRef.current;
+      const token = getAccessToken();
+      if (!meta || !token) return;
+
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const fecha = formatDateISO(now);
+      const hora = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const usuario =
+        authUser?.displayName?.trim() ||
+        authUser?.email?.split('@')[0] ||
+        'Operador';
+      const cuentaGoogle = authUser?.email?.trim() || '';
+
+      await appendActivityLogToGoogleSheet(token, meta, {
+        fecha,
+        hora,
+        usuario,
+        cuentaGoogle,
+        modulo: input.modulo,
+        accion: input.accion,
+        ubicacion: input.ubicacion ?? '',
+        posicion: input.posicion ?? '',
+        codigo: input.codigo ?? '',
+        descripcion: input.descripcion ?? '',
+        cantidad: input.cantidad ?? '',
+        detalle: input.detalle ?? '',
+      });
+    });
+
+    return () => {
+      registerActivityLogSink(null);
+    };
+  }, [authUser]);
 
   const pendingLevel2AlertsCount = useMemo(
     () =>

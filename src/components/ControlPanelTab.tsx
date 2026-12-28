@@ -31,6 +31,7 @@ import {
   parseISODateToEpoch,
 } from '../lib/fifo';
 import { isSheetWriteCancelled, putInventoryItem } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import {
   getEffectiveNivel,
   isDepositoWithdrawalAlert,
@@ -463,6 +464,16 @@ export const ControlPanelTab: React.FC<ControlPanelTabProps> = ({
         alertaFecha: '',
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Control',
+        accion: 'Resolver alerta',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: saved['Stock Actual'],
+        detalle: item.alertaMotivo || 'Resuelta desde panel Control',
+      });
       onUpsertItem(saved);
       showToast(`Alerta resuelta en ${item.Ubicación} · ${item.Posicion}.`);
     } catch (err: unknown) {

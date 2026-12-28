@@ -33,6 +33,7 @@ import {
   putInventoryItem,
   putInventoryItemsBatch,
 } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import {
   buildDepositoWithdrawalAlertMotivo,
   DEPOSITO_WITHDRAWAL_REASONS,
@@ -538,6 +539,22 @@ export const PositionControlTab: React.FC<PositionControlTabProps> = ({
 
       const fromLabel = `${activeUbicacion} · ${activePosicion}`;
       const toLabel = `${moveDestCleanUb} · ${moveDestCleanPos}`;
+      logUserActivity({
+        modulo: 'Posición',
+        accion: 'Trasladar posición',
+        ubicacion: moveDestCleanUb,
+        posicion: moveDestCleanPos,
+        codigo:
+          updatedBatch.length === 1
+            ? updatedBatch[0].Código
+            : `VARIOS (${new Set(updatedBatch.map((i) => i.Código)).size} cód.)`,
+        descripcion:
+          updatedBatch.length === 1
+            ? updatedBatch[0].Descripción
+            : `Traslado de ${updatedBatch.length} líneas`,
+        cantidad: selectedUnitsToMove,
+        detalle: `Origen: ${fromLabel} → Destino: ${toLabel}`,
+      });
       setMoveModalOpen(false);
       setCreatingNewPosition(false);
       setSelectedUbicacion(moveDestCleanUb);
@@ -734,6 +751,24 @@ export const PositionControlTab: React.FC<PositionControlTabProps> = ({
       }
 
       const saved = await putInventoryItem(savedRecord);
+      logUserActivity({
+        modulo: 'Posición',
+        accion:
+          movementType === 'ingreso'
+            ? 'Ingreso de stock'
+            : movementType === 'egreso'
+            ? 'Egreso de stock'
+            : 'Fijar stock',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad:
+          movementType === 'egreso' ? -effectiveUnits : effectiveUnits,
+        detalle: `Stock actual: ${saved['Stock Actual']} u.${bultoNote}${
+          isDepositoEgreso ? ' · Retiro Depósito' : ''
+        }`,
+      });
       onUpsertItem(saved);
 
       if (resolvedUxb > 0 && resolvedUxb !== knownUxbForCode) {

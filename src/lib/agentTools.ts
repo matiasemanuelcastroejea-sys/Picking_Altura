@@ -20,6 +20,7 @@ import {
   putInventoryItem,
   putInventoryItemsBatch,
 } from './db';
+import { logUserActivity } from './activityLog';
 import { buildAisleAuditReport, getFifoViolationLabel } from './aisleAudit';
 import { generatePutawayPlan } from './putaway';
 import { buildLevel2MuleroAlerts } from './replenishmentSchedule';
@@ -298,6 +299,16 @@ export async function executeAgentTool(
             SUBMARCA: knownMatch?.SUBMARCA ?? '',
           };
           await putInventoryItem(created);
+          logUserActivity({
+            modulo: 'Asistente IA',
+            accion: 'Ingreso (IA)',
+            ubicacion: created.Ubicación,
+            posicion: created.Posicion,
+            codigo: created.Código,
+            descripcion: created.Descripción,
+            cantidad,
+            detalle: `Nuevo lote Ing. ${targetFechaIng}`,
+          });
           ctx.onUpsertItem(created);
 
           return {
@@ -382,6 +393,18 @@ export async function executeAgentTool(
         };
 
         await putInventoryItem(updated);
+        logUserActivity({
+          modulo: 'Asistente IA',
+          accion: tipo === 'egreso' ? 'Egreso (IA)' : 'Fijar stock (IA)',
+          ubicacion: updated.Ubicación,
+          posicion: updated.Posicion,
+          codigo: updated.Código,
+          descripcion: updated.Descripción,
+          cantidad: tipo === 'egreso' ? -cantidad : updated['Stock Actual'],
+          detalle: `Stock: ${prevStock} → ${updated['Stock Actual']} u.${
+            fromDeposito ? ' · Retiro Depósito' : ''
+          }`,
+        });
         ctx.onUpsertItem(updated);
 
         const actionVerb = tipo === 'egreso' ? `-${cantidad}` : `=${cantidad}`;
@@ -447,6 +470,16 @@ export async function executeAgentTool(
         };
 
         await putInventoryItem(created);
+        logUserActivity({
+          modulo: 'Asistente IA',
+          accion: 'Crear posición (IA)',
+          ubicacion: created.Ubicación,
+          posicion: created.Posicion,
+          codigo: created.Código,
+          descripcion: created.Descripción,
+          cantidad: stockInicial,
+          detalle: `Nueva posición creada por IA`,
+        });
         ctx.onUpsertItem(created);
 
         return {
@@ -519,6 +552,16 @@ export async function executeAgentTool(
         };
 
         await putInventoryItem(updated);
+        logUserActivity({
+          modulo: 'Asistente IA',
+          accion: 'Editar fila (IA)',
+          ubicacion: updated.Ubicación,
+          posicion: updated.Posicion,
+          codigo: updated.Código,
+          descripcion: updated.Descripción,
+          cantidad: updated['Stock Actual'],
+          detalle: `Editado por IA`,
+        });
         ctx.onUpsertItem(updated);
 
         return {
@@ -632,6 +675,22 @@ export async function executeAgentTool(
 
         const totalUnitsMoved = updatedBatch.reduce((acc, i) => acc + i['Stock Actual'], 0);
         const distinctSkus = new Set(updatedBatch.map((i) => i.Código.trim())).size;
+        logUserActivity({
+          modulo: 'Asistente IA',
+          accion: 'Trasladar posición (IA)',
+          ubicacion: ubDestino,
+          posicion: posDestino,
+          codigo:
+            updatedBatch.length === 1
+              ? updatedBatch[0].Código
+              : `VARIOS (${distinctSkus} cód.)`,
+          descripcion:
+            updatedBatch.length === 1
+              ? updatedBatch[0].Descripción
+              : `Traslado IA de ${updatedBatch.length} líneas`,
+          cantidad: totalUnitsMoved,
+          detalle: `Origen: ${ubOrigen} · ${posOrigen} → Destino: ${ubDestino} · ${posDestino}`,
+        });
 
         return {
           summaryLabel: `Trasladó ${updatedBatch.length} líneas de ${ubOrigen} · ${posOrigen} → ${ubDestino} · ${posDestino}`,

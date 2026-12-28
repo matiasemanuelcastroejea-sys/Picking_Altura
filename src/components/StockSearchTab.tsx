@@ -18,6 +18,7 @@ import type { ArticleCatalogEntry } from '../lib/csv';
 import { buildPriorityMap, compareFefoFifo, formatTimestamp } from '../lib/fifo';
 import { formatBultosEquivalent, getSkuUnitsPerCase, toUnitsFromInput } from '../lib/bultos';
 import { isSheetWriteCancelled, putInventoryItem } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import {
   buildDepositoWithdrawalAlertMotivo,
   DEPOSITO_WITHDRAWAL_REASONS,
@@ -156,6 +157,18 @@ export const StockSearchTab: React.FC<StockSearchTabProps> = ({
           : {}),
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Stock',
+        accion: 'Retiro de stock',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: -unitsToDeduct,
+        detalle: `Restante: ${remaining} u.${bultoDetail}${
+          fromDeposito ? ' · Retiro Depósito' : ''
+        }`,
+      });
       onUpsertItem(saved);
       if (resolvedUxb > 0 && resolvedUxb !== (item.unidadesPorBulto ?? 0)) {
         await onUpdateUnitsPerCase(item.Código, resolvedUxb);
@@ -277,6 +290,16 @@ export const StockSearchTab: React.FC<StockSearchTabProps> = ({
         unidadesPorBulto: cleanUxb,
       };
       const saved = await putInventoryItem(updated);
+      logUserActivity({
+        modulo: 'Stock',
+        accion: 'Editar fila',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: saved['Stock Actual'],
+        detalle: `Stock actual: ${saved['Stock Actual']} u.`,
+      });
       onUpsertItem(saved);
       if (cleanUxb > 0) {
         await onUpdateUnitsPerCase(updated.Código, cleanUxb);

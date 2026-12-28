@@ -59,6 +59,7 @@ export const SCHEDULE_SHEET_HEADERS = [
   'Notas',
   'CreadaEn',
   'BajadasCanceladas',
+  'PosicionesEspecificas',
 ] as const;
 
 export const WEEKDAY_OPTIONS: Array<{ day: number; short: string; label: string }> = [
@@ -78,6 +79,7 @@ export interface ReplenishmentScope {
   subrubro: string;
   onlyRestockAlerts?: boolean;
   codigosEspecificos?: string[];
+  posicionesEspecificas?: string[];
 }
 
 export interface ScopeProductSummary {
@@ -180,6 +182,38 @@ export function formatWeekdaysShort(days: number[]): string {
   return ordered.map((w) => w.short).join(' · ') || 'Sin días';
 }
 
+export function buildItemPositionSpecKey(ubicacion: string, posicion: string): string {
+  return `${normalizeZoneText(ubicacion)}||${normalizeZoneText(posicion)}`;
+}
+
+export function normalizePositionSpecKey(rawSpec: string): string | null {
+  const trimmed = String(rawSpec ?? '').trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(/\s*(?:\|\||\||·)\s*/).filter(Boolean);
+  if (parts.length < 2) return null;
+  return buildItemPositionSpecKey(parts[0], parts.slice(1).join(' '));
+}
+
+/**
+ * Devuelve las posiciones específicas del plan.
+ * Incluye retrocompatibilidad con pedidos urgentes creados antes de guardar `posicionesEspecificas`,
+ * extrayendo "Ubicación · Posición" desde el campo `notas` si corresponde.
+ */
+export function resolveEffectivePlanPositions(plan: ScheduledReplenishment): string[] {
+  if (plan.posicionesEspecificas && plan.posicionesEspecificas.length > 0) {
+    return plan.posicionesEspecificas.map((p) => p.trim()).filter(Boolean);
+  }
+  if (plan.esUrgente && plan.notas) {
+    const match = plan.notas.match(
+      /Bajada urgente solicitada para\s+(.+?)\s*·\s*([^\s(]+)/i
+    );
+    if (match?.[1] && match?.[2]) {
+      return [`${match[1].trim()} · ${match[2].trim()}`];
+    }
+  }
+  return [];
+}
+
 export function formatScopeLabel(scope: {
   marca?: string;
   submarca?: string;
@@ -187,6 +221,7 @@ export function formatScopeLabel(scope: {
   subrubro?: string;
   onlyRestockAlerts?: boolean;
   codigosEspecificos?: string[];
+  posicionesEspecificas?: string[];
 }): string {
   const parts = [
     scope.marca === '__SIN_CLASIFICAR__' ? 'Sin clasificar' : scope.marca,
@@ -194,6 +229,18 @@ export function formatScopeLabel(scope: {
     scope.rubro,
     scope.subrubro,
   ].filter(Boolean);
+
+  if (scope.posicionesEspecificas && scope.posicionesEspecificas.length > 0) {
+    const posText =
+      scope.posicionesEspecificas.length === 1
+        ? scope.posicionesEspecificas[0]
+        : `${scope.posicionesEspecificas.length} posiciones`;
+    const codeText =
+      scope.codigosEspecificos && scope.codigosEspecificos.length === 1
+        ? ` · SKU ${scope.codigosEspecificos[0]}`
+        : '';
+    return `${posText}${codeText}`;
+  }
 
   if (scope.codigosEspecificos && scope.codigosEspecificos.length > 0) {
     const base = parts.length > 0 ? `${parts.join(' · ')} · ` : '';
@@ -261,6 +308,15 @@ export function evaluateScopeProductsAndLevel2(
   const targetCodesSet =
     scope.codigosEspecificos && scope.codigosEspecificos.length > 0
       ? new Set(scope.codigosEspecificos.map((c) => c.trim()))
+      : null;
+
+  const targetPositionsSet =
+    scope.posicionesEspecificas && scope.posicionesEspecificas.length > 0
+      ? new Set(
+          scope.posicionesEspecificas
+            .map((p) => normalizePositionSpecKey(p))
+            .filter((k): k is string => Boolean(k))
+        )
       : null;
 
   const summaries: ScopeProductSummary[] = [];
@@ -337,6 +393,22 @@ export function evaluateScopeProductsAndLevel2(
 
       const isPrimaryFifo = idx === 0;
       const onlyHighStock = !hasAccessibleFloor;
+
+      if (targetPositionsSet && targetPositionsSet.size > 0) {
+        const posKey = buildItemPositionSpecKey(pos.Ubicación, pos.Posicion);
+        if (!targetPositionsSet.has(posKey)) return;
+
+        const nivelName = getNivelDisplayInfo(effNivel, pos.Posicion).shortLabel;
+        level2Positions.push({
+          item: pos,
+          nivel: effNivel,
+          isPrimaryFifo,
+          onlyHighStock,
+          reasonText: `Bajada puntual solicitada (${pos.Ubicación} · ${pos.Posicion} · ${nivelName})`,
+        });
+        return;
+      }
+
       const isExplicitRequest = Boolean(targetCodesSet);
 
       if (isPrimaryFifo || onlyHighStock || isExplicitRequest) {
@@ -469,6 +541,7 @@ export function buildLevel2MuleroAlerts(
   for (const plan of scheduledPlans) {
     if (plan.estado === 'COMPLETADA') continue;
 
+    const effectivePositions = resolveEffectivePlanPositions(plan);
     const evaluated = evaluateScopeProductsAndLevel2(items, {
       marca: plan.marca,
       submarca: plan.submarca,
@@ -476,9 +549,13 @@ export function buildLevel2MuleroAlerts(
       subrubro: plan.subrubro,
       onlyRestockAlerts: plan.onlyRestockAlerts,
       codigosEspecificos: plan.codigosEspecificos,
+      posicionesEspecificas: effectivePositions,
     });
 
-    const scopeLabel = formatScopeLabel(plan);
+    const scopeLabel = formatScopeLabel({
+      ...plan,
+      posicionesEspecificas: effectivePositions,
+    });
     const confirmedSet = new Set(plan.bajadasConfirmadas);
     const cancelledSet = new Set(plan.bajadasCanceladas ?? []);
 
@@ -806,6 +883,7 @@ export function serializeScheduleToSheetRows(
       p.notas,
       p.creadaEn,
       (p.bajadasCanceladas ?? []).join(','),
+      (p.posicionesEspecificas ?? []).join(','),
     ]);
   }
 
@@ -828,6 +906,7 @@ export function serializeScheduleToSheetRows(
       '',
       '',
       r.notas,
+      '',
       '',
       '',
     ]);
@@ -873,6 +952,7 @@ export function parseScheduleFromSheetMatrix(matrix: unknown[][]): {
       const codigosRaw = String(row[12] ?? '').trim();
       const bajadasRaw = String(row[15] ?? '').trim();
       const canceladasRaw = String(row[18] ?? '').trim();
+      const posicionesRaw = String(row[19] ?? '').trim();
       plans.push({
         id,
         fechaProgramada: String(row[2] ?? '').trim() || getTodayISO(),
@@ -886,6 +966,9 @@ export function parseScheduleFromSheetMatrix(matrix: unknown[][]): {
         onlyRestockAlerts: String(row[11] ?? '').trim().toUpperCase() === 'SI',
         codigosEspecificos: codigosRaw
           ? codigosRaw.split(',').map((c) => c.trim()).filter(Boolean)
+          : [],
+        posicionesEspecificas: posicionesRaw
+          ? posicionesRaw.split(',').map((p) => p.trim()).filter(Boolean)
           : [],
         estado: parseStatus(row[13]),
         esUrgente: String(row[14] ?? '').trim().toUpperCase() === 'SI',

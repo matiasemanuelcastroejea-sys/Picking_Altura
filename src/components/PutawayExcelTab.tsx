@@ -38,6 +38,7 @@ import {
   isSheetWriteCancelled,
   putInventoryItem,
 } from '../lib/db';
+import { logUserActivity } from '../lib/activityLog';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { NivelBadge } from './NivelBadge';
 
@@ -430,6 +431,16 @@ export const PutawayExcelTab: React.FC<PutawayExcelTabProps> = ({
 
     try {
       const saved = await putInventoryItem(savedRecord);
+      logUserActivity({
+        modulo: 'Ingresar Excel',
+        accion: 'Ingreso desde Excel',
+        ubicacion: saved.Ubicación,
+        posicion: saved.Posicion,
+        codigo: saved.Código,
+        descripcion: saved.Descripción,
+        cantidad: qty,
+        detalle: `Ing. ${incomingDate}`,
+      });
       onUpsertItem(saved);
       if (resolvedUxb > 0 && resolvedUxb !== knownUxb) {
         await onUpdateUnitsPerCase(row.codigo, resolvedUxb);
@@ -531,6 +542,22 @@ export const PutawayExcelTab: React.FC<PutawayExcelTabProps> = ({
     setIsApplyingAll(true);
     try {
       const savedRecords = await appendInventoryItemsBatch(prepared.map((p) => p.record));
+      const totalUnitsBatch = savedRecords.reduce((sum, r) => sum + r['Stock Actual'], 0);
+      const distinctCodesBatch = new Set(savedRecords.map((r) => r.Código.trim())).size;
+      logUserActivity({
+        modulo: 'Ingresar Excel',
+        accion: 'Ingreso masivo Excel',
+        codigo:
+          savedRecords.length === 1
+            ? savedRecords[0].Código
+            : `VARIOS (${distinctCodesBatch} cód.)`,
+        descripcion:
+          savedRecords.length === 1
+            ? savedRecords[0].Descripción
+            : `Carga masiva desde Excel (${savedRecords.length} líneas)`,
+        cantidad: totalUnitsBatch,
+        detalle: `${savedRecords.length} lotes ingresados · Ing. ${incomingDate}`,
+      });
       const summaryByRowId = new Map<string, string>();
       savedRecords.forEach((saved, idx) => {
         onUpsertItem(saved);

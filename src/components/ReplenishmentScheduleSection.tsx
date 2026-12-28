@@ -20,6 +20,7 @@ import type {
   ScheduledReplenishment,
 } from '../types';
 import { formatTimestamp } from '../lib/fifo';
+import { logUserActivity } from '../lib/activityLog';
 import { exportReplenishmentExcel } from '../lib/replenishmentExport';
 import {
   buildProjectedExternalVisits,
@@ -30,6 +31,7 @@ import {
   getShiftLabel,
   getTodayISO,
   getTomorrowISO,
+  resolveEffectivePlanPositions,
   WEEKDAY_OPTIONS,
 } from '../lib/replenishmentSchedule';
 
@@ -107,6 +109,7 @@ export const ReplenishmentScheduleSection: React.FC<ReplenishmentScheduleSection
   const enrichedPlans = useMemo(() => {
     return scheduledReplenishments
       .map((plan) => {
+        const effectivePositions = resolveEffectivePlanPositions(plan);
         const products = evaluateScopeProductsAndLevel2(items, {
           marca: plan.marca,
           submarca: plan.submarca,
@@ -114,6 +117,7 @@ export const ReplenishmentScheduleSection: React.FC<ReplenishmentScheduleSection
           subrubro: plan.subrubro,
           onlyRestockAlerts: plan.onlyRestockAlerts,
           codigosEspecificos: plan.codigosEspecificos,
+          posicionesEspecificas: effectivePositions,
         });
         const level2Items = products.flatMap((p) => p.level2Positions);
         const confirmedSet = new Set(plan.bajadasConfirmadas);
@@ -279,6 +283,13 @@ export const ReplenishmentScheduleSection: React.FC<ReplenishmentScheduleSection
   ) => {
     if (products.length === 0) return;
     const res = exportReplenishmentExcel(products, scope);
+    logUserActivity({
+      modulo: 'Reposición',
+      accion: 'Descargar Excel (Programada)',
+      descripcion: formatScopeLabel(scope),
+      cantidad: res.primaryRowsCount,
+      detalle: `${res.primaryRowsCount} SKUs Prioridad #1 · ${res.rowsCount} líneas (${res.totalUnits.toLocaleString('es-AR')} u.)`,
+    });
     onNotify(
       `Excel descargado (${res.rowsCount.toLocaleString('es-AR')} líneas · ${res.totalUnits.toLocaleString('es-AR')} u.).`
     );
@@ -461,7 +472,10 @@ export const ReplenishmentScheduleSection: React.FC<ReplenishmentScheduleSection
                         </div>
 
                         <h4 className="text-sm sm:text-base font-extrabold text-slate-950">
-                          {formatScopeLabel(plan)}
+                          {formatScopeLabel({
+                            ...plan,
+                            posicionesEspecificas: resolveEffectivePlanPositions(plan),
+                          })}
                         </h4>
 
                         <p className="text-xs text-slate-600">

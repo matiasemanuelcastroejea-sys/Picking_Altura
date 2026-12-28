@@ -99,6 +99,7 @@ export interface ScheduledReplenishment {
   subrubro: string;
   onlyRestockAlerts: boolean;
   codigosEspecificos: string[]; // si está vacío, aplica a todos los productos del filtro
+  posicionesEspecificas?: string[]; // si tiene valores (ej. "PASILLO 2 · F33"), limita las bajadas únicamente a esas posiciones
   notas: string;
   estado: ReplenishmentPlanStatus;
   bajadasConfirmadas: string[]; // item.id ya bajados por el mulero
@@ -126,6 +127,42 @@ export interface LoweringLogEntry {
   tipoRepositor: string;
   responsable: string;
   motivo: string;
+}
+
+export type ActivityLogModule =
+  | 'Stock'
+  | 'Reposición'
+  | 'Posición'
+  | 'Ingresar Excel'
+  | 'Control'
+  | 'Bajada en Altura'
+  | 'Asistente IA'
+  | 'Sistema';
+
+export interface ActivityLogInput {
+  modulo: ActivityLogModule;
+  accion: string;
+  ubicacion?: string;
+  posicion?: string;
+  codigo?: string;
+  descripcion?: string;
+  cantidad?: number | string;
+  detalle?: string;
+}
+
+export interface ActivityLogEntry {
+  fecha: string; // AAAA-MM-DD
+  hora: string; // HH:MM:SS
+  usuario: string;
+  cuentaGoogle: string;
+  modulo: ActivityLogModule;
+  accion: string;
+  ubicacion: string;
+  posicion: string;
+  codigo: string;
+  descripcion: string;
+  cantidad: number | string;
+  detalle: string;
 }
 
 export interface ExternalReplenisherRule {
