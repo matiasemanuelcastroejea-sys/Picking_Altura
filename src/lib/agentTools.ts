@@ -665,6 +665,7 @@ export async function executeAgentTool(
         const totalUnits = activeItems.reduce((acc, i) => acc + i['Stock Actual'], 0);
         const distinctSkus = new Set(activeItems.map((i) => i.Código.trim())).size;
 
+        // Ocupación por nivel (etiquetas limpias en español)
         const levelBuckets = new Map<
           string,
           { nivel: string; lineas: number; unidades: number; posiciones: Set<string> }
@@ -699,8 +700,10 @@ export async function executeAgentTool(
           }
         }
 
+        // Auditoría completa de pasillos, FIFO y nichos
         const audit = buildAisleAuditReport(items, positionCatalog);
 
+        // Vencimientos
         const withExpiry = activeItems
           .filter((i) => i['Fecha de Vencimiento'].trim() !== '')
           .map((item) => ({
@@ -715,10 +718,12 @@ export async function executeAgentTool(
         const vencen60 = withExpiry.filter((e) => (e.dias ?? 0) > 30 && (e.dias ?? 0) <= 60);
         const vencen90 = withExpiry.filter((e) => (e.dias ?? 0) > 60 && (e.dias ?? 0) <= 90);
 
+        // Alertas activas
         const allAlerts = items.filter((i) => Boolean(i.alertaActiva));
         const depositoAlerts = allAlerts.filter((i) => isDepositoWithdrawalAlert(i));
         const inconsistencyAlerts = allAlerts.filter((i) => !isDepositoWithdrawalAlert(i));
 
+        // Posiciones provisorias
         const provisionalItems = activeItems.filter((i) => isProvisionalPosition(i.Posicion));
         const provisionalByAisle = new Map<string, { lineas: number; unidades: number }>();
         for (const item of provisionalItems) {
@@ -729,6 +734,7 @@ export async function executeAgentTool(
           provisionalByAisle.set(ub, cur);
         }
 
+        // Rotación / mercadería sin movimiento
         const stagnantItems = activeItems
           .map((item) => ({ item, diasSinMovimiento: getDaysSinceActivity(item, nowMs) }))
           .filter(
@@ -737,6 +743,7 @@ export async function executeAgentTool(
           )
           .sort((a, b) => (b.diasSinMovimiento ?? 0) - (a.diasSinMovimiento ?? 0));
 
+        // Reposiciones programadas y bajadas de altura
         const loweringAlerts = buildLevel2MuleroAlerts(
           items,
           scheduledReplenishments,
@@ -744,6 +751,7 @@ export async function executeAgentTool(
         );
         const pendingLowerings = loweringAlerts.filter((a) => !a.confirmada && !a.cancelada);
 
+        // Recomendaciones prioritarias accionables basadas en datos reales
         const recomendaciones: Array<{
           prioridad: 'ALTA' | 'MEDIA' | 'MEJORA';
           categoria: string;
@@ -1004,6 +1012,7 @@ export async function executeAgentTool(
             : null;
         const limite = Math.min(50, Math.max(1, Math.trunc(Number(args.limite) || 25)));
 
+        // Caso especial: listar posiciones vacías reales del catálogo Posiciones
         if (soloPosicionesLibres) {
           const occupied = new Set<string>();
           for (const item of items) {

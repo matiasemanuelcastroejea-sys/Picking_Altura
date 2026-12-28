@@ -1,899 +1,1575 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowDownToLine,
+  Bot,
   Boxes,
-  CheckCircle2,
-  ClipboardCheck,
-  Compass,
-  LayoutGrid,
-  Menu,
-  Moon,
-  Plus,
-  RefreshCw,
+  Download,
+  Upload,
   Search,
-  Sparkles,
-  Sun,
+  ScanBarcode,
+  CheckCircle2,
+  AlertTriangle,
+  X,
+  FileSpreadsheet,
+  PackageCheck,
+  LayoutDashboard,
+  RefreshCw,
+  LogOut,
+  ChevronDown,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
-  BajadaLogEntry,
+  ActiveTab,
   ExternalReplenisherRule,
   InventoryItem,
+  LoweringLogEntry,
   PositionCatalogSlot,
   ScheduledReplenishment,
-  SheetSyncState,
 } from './types';
 import {
+  isSheetWriteCancelled,
+  putInventoryItemsBatch,
+  registerSheetPersistenceAdapter,
+  replaceAllInventory,
+  SheetWriteCancelledError,
+} from './lib/db';
+import {
+  applyArticleCatalogToInventory,
+  downloadCsvFile,
+  mergePreservedAlertsAndExpiries,
+  parseImportFile,
   type ArticleCatalogEntry,
-  type CompactArticleTuple,
-  hydrateArticleCatalog,
-} from './utils/csv';
+} from './lib/csv';
+import { formatDateISO } from './lib/fifo';
 import {
-  configureLiveSheetWriter,
-  generateRecordId,
-  hydrateLocalItemsCache,
-  kvGet,
-  putInventoryItem,
-  recordBajadaLogEntry,
-  registerSheetWriteConfirmer,
-  saveFullStateSnapshot,
-} from './utils/db';
+  getAccessToken,
+  googleSignIn,
+  initAuth,
+  invalidateAccessToken,
+  logout,
+} from './lib/googleAuth';
 import {
-  DEFAULT_SPREADSHEET_ID,
-  DEFAULT_SPREADSHEET_NAME,
-  fetchWorkbookViaOAuth,
-  fetchWorkbookViaVercelApi,
-} from './utils/googleSheets';
-import { buildAisleAuditReport } from './utils/aisleAudit';
+  appendItemsBatchToGoogleSheet,
+  appendLoweringLogToGoogleSheet,
+  findPreferredSpreadsheet,
+  isGoogleAuthExpiredError,
+  listDriveSpreadsheets,
+  loadSpreadsheetData,
+  PROJECT_SPREADSHEET_ID,
+  replaceAllInventoryInGoogleSheet,
+  syncItemsBatchToGoogleSheet,
+  syncItemToGoogleSheet,
+  syncReplenishmentScheduleToGoogleSheet,
+  syncSkuUxbToGoogleSheet,
+  type DriveSpreadsheetFile,
+  type SheetConnectionMeta,
+} from './lib/googleSheets';
 import {
   buildLevel2MuleroAlerts,
-  type Level2MuleroAlert,
-} from './utils/replenishmentSchedule';
-import { executeAgentTool, type InventoryRuntimeContext } from './utils/agentTools';
-import { formatDateISO, formatTimestamp } from './utils/fifo';
-import { getNivelDisplayInfo } from './utils/warehouseRules';
-
-import { OverviewView } from './components/OverviewView';
-import { PickingView } from './components/PickingView';
-import { PutawayView } from './components/PutawayView';
-import { AuditView } from './components/AuditView';
-import { ReplenishmentView } from './components/ReplenishmentView';
-import { AlertsView } from './components/AlertsView';
-import { AgentView } from './components/AgentView';
+  loadLocalSchedule,
+  saveLocalSchedule,
+} from './lib/replenishmentSchedule';
+import { GoogleConnectScreen } from './components/GoogleConnectScreen';
 import {
-  MovementModal,
-  type MovementModalMode,
-  SheetConfirmModal,
-  SheetsConfigModal,
-} from './components/Modals';
+  SheetWriteConfirmModal,
+  type SheetWriteConfirmPayload,
+} from './components/SheetWriteConfirmModal';
+import { SpreadsheetPickerModal } from './components/SpreadsheetPickerModal';
+import { AgentChatTab } from './components/AgentChatTab';
+import { PositionControlTab } from './components/PositionControlTab';
+import { PutawayExcelTab } from './components/PutawayExcelTab';
+import { ReplenishmentTab } from './components/ReplenishmentTab';
+import { StockSearchTab } from './components/StockSearchTab';
+import { ControlPanelTab } from './components/ControlPanelTab';
 
-type NavTab =
-  | 'overview'
-  | 'picking'
-  | 'putaway'
-  | 'audit'
-  | 'replenishment'
-  | 'alerts'
-  | 'agent';
+const SAVED_SPREADSHEET_ID_KEY = 'picking_de_altura_google_sheet_id';
 
-interface SeedPayload {
-  spreadsheetId: string;
-  spreadsheetName: string;
-  exportedAt: string;
-  items: InventoryItem[];
-  positions: PositionCatalogSlot[];
-  articles: CompactArticleTuple[];
-  scheduledReplenishments: ScheduledReplenishment[];
-  externalReplenisherRules: ExternalReplenisherRule[];
-  bajadasLog: BajadaLogEntry[];
+interface ImportNotice {
+  type: 'success' | 'error';
+  text: string;
 }
 
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        oauth2?: {
-          initTokenClient: (config: {
-            client_id: string;
-            scope: string;
-            callback: (resp: { access_token?: string; error?: string }) => void;
-          }) => { requestAccessToken: () => void };
-        };
-      };
-    };
+interface PendingConfirmJob {
+  payload: SheetWriteConfirmPayload;
+  execute: () => Promise<void>;
+  cancel: () => void;
+}
+
+function getSavedSpreadsheetId(): string | null {
+  try {
+    return typeof localStorage !== 'undefined'
+      ? localStorage.getItem(SAVED_SPREADSHEET_ID_KEY)
+      : null;
+  } catch {
+    return null;
   }
 }
 
-export function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('picking_altura_theme');
-    return saved === 'dark' ? 'dark' : 'light';
-  });
+function saveSpreadsheetId(id: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SAVED_SPREADSHEET_ID_KEY, id);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
-  // Core data state
-  const [loading, setLoading] = useState(true);
+function buildSingleItemConfirmPayload(
+  meta: SheetConnectionMeta,
+  nextItem: InventoryItem,
+  prevItem?: InventoryItem
+): SheetWriteConfirmPayload {
+  const posLabel = `${nextItem.Ubicación} · ${nextItem.Posicion}`;
+  const skuLabel = `${nextItem.Código}${nextItem.Descripción ? ` — ${nextItem.Descripción}` : ''}`;
+
+  // Nuevo lote / fila nueva
+  if (!nextItem.sheetRowNumber) {
+    const lines = [
+      `Acción: Agregar nueva fila al final de "${meta.mainSheetTitle}"`,
+      `Posición: ${posLabel}`,
+      `Artículo: ${skuLabel}`,
+      `Stock inicial: +${nextItem['Stock Actual'].toLocaleString('es-AR')} u. (Ingreso: ${nextItem['Fecha de Ingreso']})`,
+    ];
+    if (nextItem['Fecha de Vencimiento']) {
+      lines.push(`Vencimiento: ${nextItem['Fecha de Vencimiento']}`);
+    }
+    return {
+      title: 'Agregar nuevo lote en Google Sheets',
+      spreadsheetTitle: meta.spreadsheetTitle,
+      sheetTabTitle: meta.mainSheetTitle,
+      summaryLines: lines,
+    };
+  }
+
+  // Cambio de alerta únicamente
+  const alertOnly =
+    prevItem &&
+    prevItem['Stock Actual'] === nextItem['Stock Actual'] &&
+    prevItem['Fecha de Vencimiento'] === nextItem['Fecha de Vencimiento'] &&
+    prevItem.Ubicación === nextItem.Ubicación &&
+    prevItem.Posicion === nextItem.Posicion &&
+    prevItem.Código === nextItem.Código &&
+    (Boolean(prevItem.alertaActiva) !== Boolean(nextItem.alertaActiva) ||
+      (prevItem.alertaMotivo ?? '') !== (nextItem.alertaMotivo ?? ''));
+
+  if (alertOnly) {
+    const activating = Boolean(nextItem.alertaActiva);
+    const lines = [
+      `Fila #${nextItem.sheetRowNumber} · Posición: ${posLabel}`,
+      `Artículo: ${skuLabel}`,
+      activating
+        ? `Alerta activa: ${nextItem.alertaMotivo || 'Inconsistencia reportada'}`
+        : 'Estado: Alerta marcada como resuelta (se limpia la alerta)',
+    ];
+    return {
+      title: activating ? 'Guardar alerta en Google Sheets' : 'Resolver alerta en Google Sheets',
+      spreadsheetTitle: meta.spreadsheetTitle,
+      sheetTabTitle: meta.mainSheetTitle,
+      summaryLines: lines,
+    };
+  }
+
+  // Cambio de stock / edición de fila existente
+  const lines = [
+    `Fila #${nextItem.sheetRowNumber} · Posición: ${posLabel}`,
+    `Artículo: ${skuLabel}`,
+  ];
+  if (prevItem && prevItem['Stock Actual'] !== nextItem['Stock Actual']) {
+    const diff = nextItem['Stock Actual'] - prevItem['Stock Actual'];
+    const diffStr = diff > 0 ? `+${diff.toLocaleString('es-AR')}` : diff.toLocaleString('es-AR');
+    lines.push(
+      `Stock Actual: ${prevItem['Stock Actual'].toLocaleString('es-AR')} u. → ${nextItem['Stock Actual'].toLocaleString('es-AR')} u. (${diffStr} u.)`
+    );
+  } else {
+    lines.push(`Stock Actual: ${nextItem['Stock Actual'].toLocaleString('es-AR')} u.`);
+  }
+  if (prevItem && prevItem['Fecha de Vencimiento'] !== nextItem['Fecha de Vencimiento']) {
+    lines.push(
+      `Vencimiento: ${prevItem['Fecha de Vencimiento'] || 'Sin fecha'} → ${nextItem['Fecha de Vencimiento'] || 'Sin fecha'}`
+    );
+  }
+  const alertActivatedWithStock =
+    nextItem.alertaActiva &&
+    (!prevItem?.alertaActiva || (prevItem.alertaMotivo ?? '') !== (nextItem.alertaMotivo ?? ''));
+  if (alertActivatedWithStock) {
+    lines.push(`Alerta automática registrada: ${nextItem.alertaMotivo || 'Retiro de Depósito'}`);
+  }
+  if (nextItem['Última Actualizacion']) {
+    lines.push(`Última Actualización: ${nextItem['Última Actualizacion']}`);
+  }
+
+  return {
+    title: alertActivatedWithStock
+      ? 'Actualizar stock y registrar alerta de Depósito'
+      : 'Actualizar stock en Google Sheets',
+    spreadsheetTitle: meta.spreadsheetTitle,
+    sheetTabTitle: meta.mainSheetTitle,
+    summaryLines: lines,
+    ...(alertActivatedWithStock
+      ? {
+          warningNote:
+            'Esta posición pertenece a DEPÓSITO: el retiro quedará visible automáticamente en la pestaña Control (Alertas Activas).',
+        }
+      : {}),
+  };
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('buscador');
+  const [isAgentOpen, setIsAgentOpen] = useState(false);
+
+  // Auth & Google Workspace connection state
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [isLocalPreview, setIsLocalPreview] = useState(false);
+  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  // Google Sheets live data state
   const [items, setItems] = useState<InventoryItem[]>([]);
-  const [positions, setPositions] = useState<PositionCatalogSlot[]>([]);
+  const itemsRef = useRef<InventoryItem[]>([]);
+  const [positionCatalog, setPositionCatalog] = useState<PositionCatalogSlot[]>([]);
+  const positionCatalogRef = useRef<PositionCatalogSlot[]>([]);
   const [articleCatalog, setArticleCatalog] = useState<Map<string, ArticleCatalogEntry>>(
     () => new Map()
   );
+  const articleCatalogRef = useRef<Map<string, ArticleCatalogEntry>>(new Map());
   const [scheduledReplenishments, setScheduledReplenishments] = useState<
     ScheduledReplenishment[]
   >([]);
-  const [externalRules, setExternalRules] = useState<ExternalReplenisherRule[]>([]);
-  const [bajadasLog, setBajadasLog] = useState<BajadaLogEntry[]>([]);
+  const scheduledReplenishmentsRef = useRef<ScheduledReplenishment[]>([]);
+  const [externalReplenisherRules, setExternalReplenisherRules] = useState<
+    ExternalReplenisherRule[]
+  >([]);
+  const externalReplenisherRulesRef = useRef<ExternalReplenisherRule[]>([]);
+  const [sheetMeta, setSheetMeta] = useState<SheetConnectionMeta | null>(null);
+  const sheetMetaRef = useRef<SheetConnectionMeta | null>(null);
 
-  // Navigation / search state
-  const [globalSearch, setGlobalSearch] = useState('');
-  const [aisleDrilldown, setAisleDrilldown] = useState('TODAS');
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveSpreadsheetFile[]>([]);
+  const [isLoadingDriveFiles, setIsLoadingDriveFiles] = useState(false);
+  const [showSheetPicker, setShowSheetPicker] = useState(false);
 
-  // Google Sheets sync state
-  const [googleClientId, setGoogleClientId] = useState(
-    () =>
-      localStorage.getItem('picking_google_client_id') ||
-      import.meta.env.VITE_GOOGLE_CLIENT_ID ||
-      ''
+  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ImportNotice | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+
+  // Explicit confirmation modal state before every Google Sheets write
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmJob | null>(null);
+  const [isExecutingWrite, setIsExecutingWrite] = useState(false);
+
+  const [jumpTarget, setJumpTarget] = useState<{
+    ubicacion: string;
+    posicion: string;
+    codigo?: string;
+    recordId?: string;
+  } | null>(null);
+
+  const importFileRef = useRef<HTMLInputElement>(null);
+
+  const setItemsSynced = useCallback((next: InventoryItem[]) => {
+    itemsRef.current = next;
+    setItems(next);
+  }, []);
+
+  const setSheetMetaSynced = useCallback((next: SheetConnectionMeta | null) => {
+    sheetMetaRef.current = next;
+    setSheetMeta(next);
+  }, []);
+
+  useEffect(() => {
+    positionCatalogRef.current = positionCatalog;
+  }, [positionCatalog]);
+
+  useEffect(() => {
+    articleCatalogRef.current = articleCatalog;
+  }, [articleCatalog]);
+
+  useEffect(() => {
+    scheduledReplenishmentsRef.current = scheduledReplenishments;
+  }, [scheduledReplenishments]);
+
+  useEffect(() => {
+    externalReplenisherRulesRef.current = externalReplenisherRules;
+  }, [externalReplenisherRules]);
+
+  const showNotice = useCallback((type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((current) => (current?.text === text ? null : current));
+    }, 5500);
+  }, []);
+
+  const handleAuthExpired = useCallback(
+    (message?: string) => {
+      invalidateAccessToken();
+      setNeedsAuth(true);
+      setShowSheetPicker(false);
+      setPendingConfirm(null);
+      setAuthNotice(
+        message || 'Tu sesión de Google expiró. Volvé a iniciar sesión para continuar.'
+      );
+    },
+    []
   );
-  const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [syncState, setSyncState] = useState<SheetSyncState>({
-    spreadsheetId: DEFAULT_SPREADSHEET_ID,
-    spreadsheetName: DEFAULT_SPREADSHEET_NAME,
-    mode: 'snapshot',
-    connected: true,
-    syncing: false,
-    lastSyncedAt: null,
-    error: null,
-    user: null,
-    confirmBeforeSheetWrite: true,
-  });
 
-  // Modals & notifications
-  const [movementModal, setMovementModal] = useState<{
-    mode: MovementModalMode;
-    item?: InventoryItem;
-  } | null>(null);
-  const [showSheetsModal, setShowSheetsModal] = useState(false);
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    summary: string;
-    resolve: (approved: boolean) => void;
-  } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((cur) => (cur === msg ? null : cur));
-    }, 3600);
-  }, []);
-
-  // Theme effect
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('picking_altura_theme', theme);
-  }, [theme]);
-
-  // ⌘K shortcut
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
+  const loadSelectedSpreadsheet = useCallback(
+    async (spreadsheetId: string, tokenOverride?: string, silentBanner = false) => {
+      const token = tokenOverride ?? getAccessToken();
+      if (!token) {
+        handleAuthExpired();
+        return;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
-  // Register Sheet write confirmation prompt
-  useEffect(() => {
-    registerSheetWriteConfirmer(
-      (summary) =>
-        new Promise<boolean>((resolve) => {
-          setPendingConfirm({ summary, resolve });
-        })
-    );
-    return () => registerSheetWriteConfirmer(null);
-  }, []);
+      setSheetError(null);
+      if (sheetMetaRef.current) {
+        setIsSyncing(true);
+      } else {
+        setIsLoadingSheet(true);
+      }
 
-  // Keep db writer config synchronized
-  useEffect(() => {
-    configureLiveSheetWriter({
-      mode: syncState.mode,
-      spreadsheetId: syncState.spreadsheetId,
-      accessToken,
-      confirmBeforeWrite: syncState.confirmBeforeSheetWrite,
-    });
-  }, [syncState.mode, syncState.spreadsheetId, syncState.confirmBeforeSheetWrite, accessToken]);
-
-  // Initial data load: 1) Try Vercel live /api/sheets, 2) IndexedDB cache, 3) Embedded Picking_Altura_2.7 snapshot
-  useEffect(() => {
-    let cancelled = false;
-
-    async function bootstrap() {
       try {
-        // Try live Vercel API first (if configured with Service Account on Vercel)
-        const liveVercel = await fetchWorkbookViaVercelApi(DEFAULT_SPREADSHEET_ID);
-        if (!cancelled && liveVercel && liveVercel.items.length > 0) {
-          setItems(liveVercel.items);
-          setPositions(liveVercel.positions);
-          setArticleCatalog(liveVercel.articleCatalog);
-          setScheduledReplenishments(liveVercel.scheduledReplenishments);
-          setExternalRules(liveVercel.externalReplenisherRules);
-          setBajadasLog(liveVercel.bajadasLog);
-          hydrateLocalItemsCache(liveVercel.items);
-          setSyncState((prev) => ({
-            ...prev,
-            mode: 'vercel-api',
-            connected: true,
-            lastSyncedAt: formatTimestamp(),
-          }));
-          setLoading(false);
+        const loaded = await loadSpreadsheetData(token, spreadsheetId);
+        saveSpreadsheetId(spreadsheetId);
+        setSheetMetaSynced(loaded.meta);
+        setItemsSynced(loaded.items);
+        setPositionCatalog(loaded.positionCatalog);
+        setArticleCatalog(loaded.articleCatalog);
+        if (loaded.meta.scheduleSheetTitle) {
+          setScheduledReplenishments(loaded.scheduledReplenishments);
+          setExternalReplenisherRules(loaded.externalReplenisherRules);
+          saveLocalSchedule(
+            spreadsheetId,
+            loaded.scheduledReplenishments,
+            loaded.externalReplenisherRules
+          );
+        } else {
+          const cached = loadLocalSchedule(spreadsheetId);
+          setScheduledReplenishments(cached.plans);
+          setExternalReplenisherRules(cached.externalRules);
+        }
+        setShowSheetPicker(false);
+
+        if (!silentBanner) {
+          const withUxb = loaded.items.filter((r) => (r.unidadesPorBulto ?? 0) > 0).length;
+          const withNivel = loaded.items.filter(
+            (r) => r.nivel !== null && r.nivel !== undefined
+          ).length;
+          const parts: string[] = [
+            `${loaded.items.length.toLocaleString('es-AR')} registros en "${loaded.meta.mainSheetTitle}"`,
+          ];
+          if (loaded.meta.articlesSheetTitle) {
+            parts.push(
+              `hoja "${loaded.meta.articlesSheetTitle}" vinculada${
+                loaded.catalogMatchedCodes > 0
+                  ? ` (${loaded.catalogMatchedCodes.toLocaleString('es-AR')} códigos)`
+                  : ''
+              }`
+            );
+          }
+          if (loaded.meta.positionsSheetTitle) {
+            parts.push(`hoja "${loaded.meta.positionsSheetTitle}" con niveles`);
+          } else if (withNivel > 0) {
+            parts.push(`${withNivel.toLocaleString('es-AR')} con Nivel`);
+          }
+          if (withUxb > 0) {
+            parts.push(`${withUxb.toLocaleString('es-AR')} con Unid./Bulto`);
+          }
+          showNotice('success', `Conectado a ${loaded.meta.spreadsheetTitle}: ${parts.join(' · ')}.`);
+        }
+      } catch (err: unknown) {
+        if (isGoogleAuthExpiredError(err)) {
+          handleAuthExpired(err instanceof Error ? err.message : undefined);
           return;
         }
-
-        // Load Picking_Altura_2.7 seed JSON
-        const res = await fetch('/data/picking-seed.json');
-        const seed: SeedPayload = await res.json();
-        if (cancelled) return;
-
-        // Check if user already has persisted edits in IndexedDB
-        const cachedItems = await kvGet<InventoryItem[]>('items');
-        const cachedSched = await kvGet<ScheduledReplenishment[]>('scheduledReplenishments');
-        const cachedLog = await kvGet<BajadaLogEntry[]>('bajadasLog');
-
-        const activeItems = cachedItems && cachedItems.length > 0 ? cachedItems : seed.items;
-        setItems(activeItems);
-        setPositions(seed.positions);
-        setArticleCatalog(hydrateArticleCatalog(seed.articles));
-        setScheduledReplenishments(cachedSched ?? seed.scheduledReplenishments);
-        setExternalRules(seed.externalReplenisherRules);
-        setBajadasLog(cachedLog ?? seed.bajadasLog);
-        hydrateLocalItemsCache(activeItems);
-
-        setSyncState((prev) => ({
-          ...prev,
-          spreadsheetId: seed.spreadsheetId || DEFAULT_SPREADSHEET_ID,
-          spreadsheetName: seed.spreadsheetName || DEFAULT_SPREADSHEET_NAME,
-          lastSyncedAt: seed.exportedAt ? seed.exportedAt.slice(0, 16).replace('T', ' ') : null,
-        }));
-      } catch (err) {
-        console.error('Error cargando datos iniciales:', err);
+        const msg =
+          err instanceof Error ? err.message : 'No se pudo leer la planilla de Google Sheets.';
+        setSheetError(msg);
+        showNotice('error', msg);
       } finally {
-        if (!cancelled) setLoading(false);
+        setIsLoadingSheet(false);
+        setIsSyncing(false);
       }
-    }
+    },
+    [handleAuthExpired, setItemsSynced, setSheetMetaSynced, showNotice]
+  );
 
-    bootstrap();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const discoverAndLoadSpreadsheet = useCallback(
+    async (token: string) => {
+      setIsLoadingDriveFiles(true);
+      setIsLoadingSheet(true);
+      setSheetError(null);
+      try {
+        const files = await listDriveSpreadsheets(token);
+        setDriveFiles(files);
 
-  // Upsert helpers
-  const handleUpsertItem = useCallback((updated: InventoryItem) => {
-    setItems((prev) => {
-      const idx = prev.findIndex((i) => i.id === updated.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = updated;
-        return next;
-      }
-      return [updated, ...prev];
-    });
-  }, []);
-
-  const handleUpsertItemsBatch = useCallback((batch: InventoryItem[]) => {
-    const map = new Map(batch.map((b) => [b.id, b]));
-    setItems((prev) => {
-      const updated = prev.map((item) => map.get(item.id) ?? item);
-      for (const b of batch) {
-        if (!prev.some((p) => p.id === b.id)) {
-          updated.unshift(b);
+        const preferred = findPreferredSpreadsheet(files, getSavedSpreadsheetId());
+        if (preferred) {
+          await loadSelectedSpreadsheet(preferred.id, token);
+        } else {
+          setIsLoadingSheet(false);
+          setShowSheetPicker(true);
         }
+      } catch (err: unknown) {
+        setIsLoadingSheet(false);
+        if (isGoogleAuthExpiredError(err)) {
+          handleAuthExpired(err instanceof Error ? err.message : undefined);
+          return;
+        }
+        setSheetError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron listar tus planillas de Google Drive.'
+        );
+      } finally {
+        setIsLoadingDriveFiles(false);
       }
-      return updated;
+    },
+    [handleAuthExpired, loadSelectedSpreadsheet]
+  );
+
+  // Firebase Auth listener (strictly gates app before sign-in; token stays in memory only)
+  useEffect(() => {
+    const unsub = initAuth((user) => {
+      setAuthUser(user);
+      setIsCheckingAuth(false);
+      if (!user || !getAccessToken()) {
+        setIsLocalPreview((localActive) => {
+          if (!localActive) {
+            setNeedsAuth(true);
+            setItemsSynced([]);
+            setSheetMetaSynced(null);
+          }
+          return localActive;
+        });
+      }
     });
-  }, []);
+    return unsub;
+  }, [setItemsSynced, setSheetMetaSynced]);
 
-  // Sync with Google Sheets
-  const handleSyncNow = useCallback(async () => {
-    setSyncState((prev) => ({ ...prev, syncing: true, error: null }));
+  const handleEnterLocalPreview = async () => {
+    setIsLoadingDemo(true);
+    setAuthNotice(null);
     try {
-      if (syncState.mode === 'google-oauth' && accessToken) {
-        const data = await fetchWorkbookViaOAuth(syncState.spreadsheetId, accessToken);
-        setItems(data.items);
-        setPositions(data.positions);
-        setArticleCatalog(data.articleCatalog);
-        setScheduledReplenishments(data.scheduledReplenishments);
-        setExternalRules(data.externalReplenisherRules);
-        setBajadasLog(data.bajadasLog);
-        await saveFullStateSnapshot({
-          items: data.items,
-          positions: data.positions,
-          scheduledReplenishments: data.scheduledReplenishments,
-          externalReplenisherRules: data.externalReplenisherRules,
-          bajadasLog: data.bajadasLog,
+      const seedModule = await import('./data/picking-seed.json');
+      const seed = seedModule.default as unknown as {
+        spreadsheetId?: string;
+        spreadsheetName?: string;
+        items: InventoryItem[];
+        positions: PositionCatalogSlot[];
+        articles: Array<[string, string, string, string, string, string, number | null]>;
+        scheduledReplenishments: ScheduledReplenishment[];
+        externalReplenisherRules: ExternalReplenisherRule[];
+      };
+
+      const artMap = new Map<string, ArticleCatalogEntry>();
+      for (const row of seed.articles || []) {
+        const [codigo, descripcion, rubro, subRubro, marca, subMarca, unidadesPorBulto] = row;
+        if (!codigo) continue;
+        artMap.set(codigo.trim(), {
+          codigo: codigo.trim(),
+          descripcion: descripcion || '',
+          RUBRO: rubro || '',
+          'SUB RUBRO': subRubro || '',
+          MARCA: marca || '',
+          SUBMARCA: subMarca || '',
+          unidadesPorBulto: unidadesPorBulto && unidadesPorBulto > 0 ? unidadesPorBulto : 0,
         });
-        setSyncState((prev) => ({ ...prev, syncing: false, lastSyncedAt: formatTimestamp() }));
-        showToast('Planilla Picking_Altura_2.7 sincronizada en vivo desde Google Sheets.');
-        return;
       }
 
-      const liveVercel = await fetchWorkbookViaVercelApi(syncState.spreadsheetId);
-      if (liveVercel && liveVercel.items.length > 0) {
-        setItems(liveVercel.items);
-        setPositions(liveVercel.positions);
-        setArticleCatalog(liveVercel.articleCatalog);
-        setScheduledReplenishments(liveVercel.scheduledReplenishments);
-        setExternalRules(liveVercel.externalReplenisherRules);
-        setBajadasLog(liveVercel.bajadasLog);
-        await saveFullStateSnapshot({
-          items: liveVercel.items,
-          positions: liveVercel.positions,
-          scheduledReplenishments: liveVercel.scheduledReplenishments,
-          externalReplenisherRules: liveVercel.externalReplenisherRules,
-          bajadasLog: liveVercel.bajadasLog,
-        });
-        setSyncState((prev) => ({
-          ...prev,
-          mode: 'vercel-api',
-          syncing: false,
-          lastSyncedAt: formatTimestamp(),
-        }));
-        showToast('Sincronizado con Google Sheets vía Vercel API.');
-        return;
-      }
+      const spreadsheetId = seed.spreadsheetId || PROJECT_SPREADSHEET_ID;
+      const meta: SheetConnectionMeta = {
+        spreadsheetId,
+        spreadsheetTitle: `${seed.spreadsheetName || 'Picking_Altura_2.7'} (Local)`,
+        spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        mainSheetTitle: 'Base de Datos',
+        mainHeaders: [
+          'ID',
+          'Ubicación',
+          'Posicion',
+          'Código',
+          'Descripción',
+          'Fecha de Ingreso',
+          'Última Actualizacion',
+          'Stock Actual',
+          'Alerta',
+          'Motivo Alerta',
+          'Fecha Alerta',
+        ],
+        mainColMap: {
+          id: 0,
+          ubicacion: 1,
+          posicion: 2,
+          codigo: 3,
+          descripcion: 4,
+          fechaIngreso: 5,
+          ultimaActualizacion: 6,
+          stockActual: 7,
+          fechaVencimiento: -1,
+          rubro: -1,
+          subRubro: -1,
+          marca: -1,
+          subMarca: -1,
+          alerta: 8,
+          alertaMotivo: 9,
+          alertaFecha: 10,
+          uxb: -1,
+          nivel: -1,
+        },
+        usesSlashDates: false,
+        nextMainRowNumber: (seed.items?.length ?? 0) + 2,
+        articlesSheetTitle: 'Articulos',
+        articlesRowByCode: new Map(),
+        nextArticlesRowNumber: (seed.articles?.length ?? 0) + 2,
+        positionsSheetTitle: 'Posiciones',
+        scheduleSheetTitle: 'Reposicion_Programada',
+        loweringLogSheetTitle: 'Registro_Bajadas',
+        allSheetTitles: [
+          'Base de Datos',
+          'Articulos',
+          'Posiciones',
+          'Reposicion_Programada',
+          'Registro_Bajadas',
+        ],
+      };
 
-      setSyncState((prev) => ({ ...prev, syncing: false }));
-      showToast(
-        'Usando snapshot local de Picking_Altura_2.7. Conectá Google OAuth o configurá /api/sheets en Vercel para sync en vivo.'
+      const sanitizedItems: InventoryItem[] = (seed.items || []).map((item) => ({
+        ...item,
+        'Stock Actual': Math.max(0, Math.trunc(Number(item['Stock Actual']) || 0)),
+        unidadesPorBulto:
+          item.unidadesPorBulto && Number(item.unidadesPorBulto) > 0
+            ? Math.trunc(Number(item.unidadesPorBulto))
+            : 0,
+      }));
+
+      setIsLocalPreview(true);
+      setNeedsAuth(false);
+      setSheetMetaSynced(meta);
+      setItemsSynced(sanitizedItems);
+      setPositionCatalog(seed.positions || []);
+      setArticleCatalog(artMap);
+      const cachedSched = loadLocalSchedule(spreadsheetId);
+      setScheduledReplenishments(
+        cachedSched.plans.length > 0 ? cachedSched.plans : seed.scheduledReplenishments || []
       );
-    } catch (err) {
-      setSyncState((prev) => ({
-        ...prev,
-        syncing: false,
-        error: err instanceof Error ? err.message : 'Error al sincronizar.',
-      }));
+      setExternalReplenisherRules(
+        cachedSched.externalRules.length > 0
+          ? cachedSched.externalRules
+          : seed.externalReplenisherRules || []
+      );
+      showNotice(
+        'success',
+        `Base integrada Picking_Altura_2.7 cargada (${sanitizedItems.length.toLocaleString('es-AR')} líneas · ${artMap.size.toLocaleString('es-AR')} artículos · ${(seed.positions || []).length} posiciones).`
+      );
+    } catch (err: unknown) {
+      setAuthNotice(
+        err instanceof Error ? err.message : 'No se pudo cargar la base integrada.'
+      );
+    } finally {
+      setIsLoadingDemo(false);
     }
-  }, [syncState.mode, syncState.spreadsheetId, accessToken, showToast]);
+  };
 
-  // Google OAuth Sign-In (GIS)
-  const handleConnectOAuth = useCallback(() => {
-    const cid = googleClientId.trim();
-    if (!cid) return;
-    localStorage.setItem('picking_google_client_id', cid);
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const { user, accessToken } = await googleSignIn();
+      setIsLocalPreview(false);
+      setAuthUser(user);
+      setNeedsAuth(false);
+      await discoverAndLoadSpreadsheet(accessToken);
+    } catch (err: unknown) {
+      setAuthNotice(
+        err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
 
-    if (!window.google?.accounts?.oauth2) {
-      setSyncState((prev) => ({
-        ...prev,
-        error: 'Google Identity Services aún está cargando. Intentá nuevamente en unos segundos.',
-      }));
+  const handleLogout = async () => {
+    if (!isLocalPreview) {
+      await logout();
+    }
+    setIsLocalPreview(false);
+    setNeedsAuth(true);
+    setItemsSynced([]);
+    setSheetMetaSynced(null);
+    setDriveFiles([]);
+    setShowSheetPicker(false);
+    setPendingConfirm(null);
+    setAuthNotice(null);
+  };
+
+  const handleRefreshDriveList = async () => {
+    const token = getAccessToken();
+    if (!token) {
+      handleAuthExpired();
+      return;
+    }
+    setIsLoadingDriveFiles(true);
+    try {
+      const files = await listDriveSpreadsheets(token);
+      setDriveFiles(files);
+    } catch (err: unknown) {
+      if (isGoogleAuthExpiredError(err)) {
+        handleAuthExpired(err instanceof Error ? err.message : undefined);
+        return;
+      }
+      showNotice(
+        'error',
+        err instanceof Error ? err.message : 'No se pudo actualizar la lista de Google Drive.'
+      );
+    } finally {
+      setIsLoadingDriveFiles(false);
+    }
+  };
+
+  const handleOpenPicker = () => {
+    setShowSheetPicker(true);
+    if (driveFiles.length === 0) {
+      void handleRefreshDriveList();
+    }
+  };
+
+  const requestConfirmedSheetWrite = useCallback(
+    <T,>(
+      payload: SheetWriteConfirmPayload,
+      executor: (token: string, meta: SheetConnectionMeta) => Promise<T>
+    ): Promise<T> => {
+      return new Promise<T>((resolve, reject) => {
+        setPendingConfirm({
+          payload,
+          cancel: () => {
+            setPendingConfirm(null);
+            reject(new SheetWriteCancelledError());
+          },
+          execute: async () => {
+            const token = getAccessToken();
+            const meta = sheetMetaRef.current;
+            if (!token || !meta) {
+              setPendingConfirm(null);
+              handleAuthExpired();
+              reject(new Error('No hay una planilla de Google Sheets conectada.'));
+              return;
+            }
+            setIsExecutingWrite(true);
+            try {
+              const result = await executor(token, meta);
+              setPendingConfirm(null);
+              resolve(result);
+            } catch (err: unknown) {
+              setPendingConfirm(null);
+              if (isGoogleAuthExpiredError(err)) {
+                handleAuthExpired(err instanceof Error ? err.message : undefined);
+              }
+              reject(err);
+            } finally {
+              setIsExecutingWrite(false);
+            }
+          },
+        });
+      });
+    },
+    [handleAuthExpired]
+  );
+
+  // Register live Google Sheets persistence adapter whenever connected
+  useEffect(() => {
+    if (needsAuth || !sheetMeta || isLocalPreview) {
+      registerSheetPersistenceAdapter(null);
       return;
     }
 
-    const client = window.google.accounts.oauth2.initTokenClient({
-      client_id: cid,
-      scope:
-        'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
-      callback: async (resp) => {
-        if (resp.error || !resp.access_token) {
-          setSyncState((prev) => ({
-            ...prev,
-            error: `No se pudo autenticar con Google: ${resp.error || 'cancelado'}`,
-          }));
+    registerSheetPersistenceAdapter({
+      putItem: async (nextItem: InventoryItem) => {
+        const meta = sheetMetaRef.current;
+        if (!meta) throw new Error('Planilla de Google Sheets no conectada.');
+        const prevItem = itemsRef.current.find((i) => i.id === nextItem.id);
+        const itemToWrite: InventoryItem =
+          nextItem.sheetRowNumber === undefined && prevItem?.sheetRowNumber !== undefined
+            ? { ...nextItem, sheetRowNumber: prevItem.sheetRowNumber }
+            : nextItem;
+
+        const payload = buildSingleItemConfirmPayload(meta, itemToWrite, prevItem);
+        return requestConfirmedSheetWrite(payload, (token, liveMeta) =>
+          syncItemToGoogleSheet(token, liveMeta, itemToWrite, prevItem)
+        );
+      },
+
+      appendItemsBatch: async (newItems: InventoryItem[]) => {
+        const meta = sheetMetaRef.current;
+        if (!meta) throw new Error('Planilla de Google Sheets no conectada.');
+        const totalUnits = newItems.reduce((sum, i) => sum + i['Stock Actual'], 0);
+        const preview = newItems.slice(0, 4).map(
+          (i) =>
+            `${i.Ubicación} · ${i.Posicion} — ${i.Código} (+${i['Stock Actual'].toLocaleString('es-AR')} u.)`
+        );
+        if (newItems.length > 4) {
+          preview.push(`...y ${(newItems.length - 4).toLocaleString('es-AR')} lotes más`);
+        }
+
+        const payload: SheetWriteConfirmPayload = {
+          title: `Agregar ${newItems.length.toLocaleString('es-AR')} lotes en Google Sheets`,
+          spreadsheetTitle: meta.spreadsheetTitle,
+          sheetTabTitle: meta.mainSheetTitle,
+          summaryLines: [
+            `Se insertarán ${newItems.length.toLocaleString('es-AR')} filas nuevas por un total de ${totalUnits.toLocaleString('es-AR')} unidades.`,
+            ...preview,
+          ],
+        };
+
+        return requestConfirmedSheetWrite(payload, (token, liveMeta) =>
+          appendItemsBatchToGoogleSheet(token, liveMeta, newItems)
+        );
+      },
+
+      putItemsBatch: async (changedItems: InventoryItem[]) => {
+        const meta = sheetMetaRef.current;
+        if (!meta) throw new Error('Planilla de Google Sheets no conectada.');
+
+        const prevById = new Map<string, InventoryItem>(
+          itemsRef.current.map((item) => [item.id, item])
+        );
+        const normalizedItems = changedItems.map((item) => {
+          const prev = prevById.get(item.id);
+          return item.sheetRowNumber === undefined && prev?.sheetRowNumber !== undefined
+            ? { ...item, sheetRowNumber: prev.sheetRowNumber }
+            : item;
+        });
+
+        const destinationKeys = new Set(
+          normalizedItems.map((i) => `${i.Ubicación.trim().toUpperCase()} · ${i.Posicion.trim().toUpperCase()}`)
+        );
+        const movedOrigins = new Set<string>();
+        let allMovedPosition = normalizedItems.length > 0;
+        for (const item of normalizedItems) {
+          const prev = prevById.get(item.id);
+          if (
+            !prev ||
+            (prev.Ubicación.trim().toUpperCase() === item.Ubicación.trim().toUpperCase() &&
+              prev.Posicion.trim().toUpperCase() === item.Posicion.trim().toUpperCase())
+          ) {
+            allMovedPosition = false;
+          } else {
+            movedOrigins.add(`${prev.Ubicación.trim().toUpperCase()} · ${prev.Posicion.trim().toUpperCase()}`);
+          }
+        }
+
+        const totalUnits = normalizedItems.reduce((sum, i) => sum + i['Stock Actual'], 0);
+        const previewLines = normalizedItems.slice(0, 4).map(
+          (i) =>
+            `${i.Código}${i.Descripción ? ` — ${i.Descripción.slice(0, 42)}` : ''} (${i['Stock Actual'].toLocaleString('es-AR')} u.)`
+        );
+        if (normalizedItems.length > 4) {
+          previewLines.push(`...y ${(normalizedItems.length - 4).toLocaleString('es-AR')} líneas más`);
+        }
+
+        const payload: SheetWriteConfirmPayload =
+          allMovedPosition && destinationKeys.size === 1
+            ? {
+                title: `Trasladar ${normalizedItems.length.toLocaleString('es-AR')} líneas en Google Sheets`,
+                spreadsheetTitle: meta.spreadsheetTitle,
+                sheetTabTitle: meta.mainSheetTitle,
+                summaryLines: [
+                  `Origen: ${Array.from(movedOrigins).join(', ')} → Destino: ${Array.from(destinationKeys)[0]}`,
+                  `Total a mover: ${normalizedItems.length.toLocaleString('es-AR')} líneas · ${totalUnits.toLocaleString('es-AR')} unidades (se conservan fechas de ingreso y vencimiento).`,
+                  ...previewLines,
+                ],
+              }
+            : {
+                title: `Actualizar ${normalizedItems.length.toLocaleString('es-AR')} filas en Google Sheets`,
+                spreadsheetTitle: meta.spreadsheetTitle,
+                sheetTabTitle: meta.mainSheetTitle,
+                summaryLines: [
+                  `Se actualizarán ${normalizedItems.length.toLocaleString('es-AR')} registros existentes en la hoja "${meta.mainSheetTitle}" en una sola operación.`,
+                  ...previewLines,
+                ],
+              };
+
+        await requestConfirmedSheetWrite(payload, async (token, liveMeta) => {
+          await syncItemsBatchToGoogleSheet(token, liveMeta, normalizedItems, prevById);
+        });
+      },
+
+      replaceAll: async (newItems: InventoryItem[]) => {
+        const meta = sheetMetaRef.current;
+        if (!meta) throw new Error('Planilla de Google Sheets no conectada.');
+        const payload: SheetWriteConfirmPayload = {
+          title: 'Reemplazar datos en Google Sheets',
+          spreadsheetTitle: meta.spreadsheetTitle,
+          sheetTabTitle: meta.mainSheetTitle,
+          summaryLines: [
+            `Se escribirán ${newItems.length.toLocaleString('es-AR')} registros desde la fila 2 en "${meta.mainSheetTitle}".`,
+            'Los encabezados de la fila 1 se mantienen y se agregan columnas opcionales solo si faltan.',
+          ],
+          warningNote:
+            'Esta operación limpia las filas actuales de la hoja principal y carga la nueva base importada.',
+        };
+
+        return requestConfirmedSheetWrite(payload, (token, liveMeta) =>
+          replaceAllInventoryInGoogleSheet(token, liveMeta, newItems)
+        );
+      },
+    });
+
+    return () => {
+      registerSheetPersistenceAdapter(null);
+    };
+  }, [needsAuth, sheetMeta, isLocalPreview, requestConfirmedSheetWrite]);
+
+  const getItems = useCallback(() => itemsRef.current, []);
+  const getPositionCatalog = useCallback(() => positionCatalogRef.current, []);
+  const getArticleCatalog = useCallback(() => articleCatalogRef.current, []);
+  const getScheduledReplenishments = useCallback(() => scheduledReplenishmentsRef.current, []);
+  const getExternalReplenisherRules = useCallback(() => externalReplenisherRulesRef.current, []);
+
+  const handleUpsertItem = useCallback((updatedItem: InventoryItem) => {
+    const current = itemsRef.current;
+    const idx = current.findIndex((i) => i.id === updatedItem.id);
+    let next: InventoryItem[];
+    if (idx === -1) {
+      next = [updatedItem, ...current];
+    } else {
+      next = [...current];
+      next[idx] = updatedItem;
+    }
+    itemsRef.current = next;
+    setItems(next);
+  }, []);
+
+  const handleUpsertItemsBatch = useCallback((updatedItems: InventoryItem[]) => {
+    if (updatedItems.length === 0) return;
+    const byId = new Map(updatedItems.map((u) => [u.id, u]));
+    const current = itemsRef.current;
+    const seen = new Set<string>();
+    const next = current.map((item) => {
+      const replacement = byId.get(item.id);
+      if (replacement) {
+        seen.add(item.id);
+        return replacement;
+      }
+      return item;
+    });
+    for (const u of updatedItems) {
+      if (!seen.has(u.id)) {
+        next.unshift(u);
+      }
+    }
+    itemsRef.current = next;
+    setItems(next);
+  }, []);
+
+  const handleUpdateUnitsPerCase = useCallback(
+    async (codigo: string, uxb: number) => {
+      const cleanCode = codigo.trim();
+      const cleanUxb = Number.isFinite(uxb) && uxb > 0 ? Math.trunc(uxb) : 0;
+      if (!cleanCode) return;
+
+      const current = itemsRef.current;
+      const matching = current.filter((item) => item.Código.trim() === cleanCode);
+      const changed = matching.filter((item) => (item.unidadesPorBulto ?? 0) !== cleanUxb);
+      if (changed.length === 0) return;
+
+      const meta = sheetMetaRef.current;
+      if (!meta) return;
+
+      const sampleDesc = matching[0]?.Descripción ?? '';
+      const targetTab = meta.articlesSheetTitle || meta.mainSheetTitle;
+
+      try {
+        await requestConfirmedSheetWrite(
+          {
+            title: 'Guardar Unidades por Bulto en Google Sheets',
+            spreadsheetTitle: meta.spreadsheetTitle,
+            sheetTabTitle: targetTab,
+            summaryLines: [
+              `Artículo: ${cleanCode}${sampleDesc ? ` — ${sampleDesc}` : ''}`,
+              `Unidades por Bulto: ${cleanUxb > 0 ? `${cleanUxb.toLocaleString('es-AR')} u./bulto` : 'Sin configurar'}`,
+              meta.articlesSheetTitle
+                ? `Se actualizará directamente la pestaña "${meta.articlesSheetTitle}".`
+                : `Se actualizarán ${changed.length} fila(s) en "${meta.mainSheetTitle}".`,
+            ],
+          },
+          (token, liveMeta) =>
+            syncSkuUxbToGoogleSheet(token, liveMeta, cleanCode, cleanUxb, sampleDesc, matching)
+        );
+
+        const next = current.map((item) =>
+          item.Código.trim() === cleanCode ? { ...item, unidadesPorBulto: cleanUxb } : item
+        );
+        itemsRef.current = next;
+        setItems(next);
+        showNotice(
+          'success',
+          `Unidades por Bulto (${cleanUxb} u./bulto) guardadas en "${targetTab}" para el código ${cleanCode}.`
+        );
+      } catch (err: unknown) {
+        if (isSheetWriteCancelled(err)) return;
+        showNotice(
+          'error',
+          err instanceof Error
+            ? err.message
+            : 'No se pudo guardar Unidades por Bulto en Google Sheets.'
+        );
+      }
+    },
+    [requestConfirmedSheetWrite, showNotice]
+  );
+
+  const handleExportCsv = () => {
+    if (itemsRef.current.length === 0) {
+      showNotice('error', 'No hay registros para exportar.');
+      return;
+    }
+    downloadCsvFile(itemsRef.current);
+    showNotice(
+      'success',
+      `CSV de respaldo exportado con ${itemsRef.current.length.toLocaleString('es-AR')} registros.`
+    );
+  };
+
+  const handleImportCsvSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsImporting(true);
+    try {
+      const result = await parseImportFile(file);
+
+      if (result.mode === 'catalog') {
+        if (result.catalog.size === 0) {
+          showNotice(
+            'error',
+            'No se encontraron códigos con Unidades por Bulto o clasificación en el archivo.'
+          );
           return;
         }
-        const token = resp.access_token;
-        setAccessToken(token);
-        try {
-          const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const profile = userRes.ok ? await userRes.json() : null;
-          const data = await fetchWorkbookViaOAuth(syncState.spreadsheetId, token);
-          setItems(data.items);
-          setPositions(data.positions);
-          setArticleCatalog(data.articleCatalog);
-          setScheduledReplenishments(data.scheduledReplenishments);
-          setExternalRules(data.externalReplenisherRules);
-          setBajadasLog(data.bajadasLog);
-          await saveFullStateSnapshot({
-            items: data.items,
-            positions: data.positions,
-            scheduledReplenishments: data.scheduledReplenishments,
-            externalReplenisherRules: data.externalReplenisherRules,
-            bajadasLog: data.bajadasLog,
-          });
-          setSyncState((prev) => ({
-            ...prev,
-            mode: 'google-oauth',
-            connected: true,
-            error: null,
-            lastSyncedAt: formatTimestamp(),
-            user: profile
-              ? { name: profile.name, email: profile.email, picture: profile.picture }
-              : null,
-          }));
-          showToast('Conectado en vivo con Google Sheets (Picking_Altura_2.7).');
-        } catch (err) {
-          setSyncState((prev) => ({
-            ...prev,
-            error: err instanceof Error ? err.message : 'Error al leer la planilla.',
-          }));
+        const applied = applyArticleCatalogToInventory(itemsRef.current, result.catalog);
+        if (applied.changedItems.length === 0) {
+          showNotice(
+            'success',
+            `Catálogo leído (${result.catalog.size.toLocaleString('es-AR')} artículos), sin cambios pendientes.`
+          );
+          return;
         }
-      },
-    });
-    client.requestAccessToken();
-  }, [googleClientId, syncState.spreadsheetId, showToast]);
+        await putInventoryItemsBatch(applied.changedItems);
+        setItemsSynced(applied.items);
+        showNotice(
+          'success',
+          `Hoja Artículos aplicada en Google Sheets: ${applied.matchedCodes.toLocaleString('es-AR')} códigos actualizados.`
+        );
+        return;
+      }
 
-  // Derived analytics (memoized for 60fps across 4,766 rows)
-  const audit = useMemo(() => buildAisleAuditReport(items, positions), [items, positions]);
-  const loweringAlerts = useMemo(
-    () => buildLevel2MuleroAlerts(items, scheduledReplenishments, externalRules),
-    [items, scheduledReplenishments, externalRules]
-  );
+      const parsed = result.items;
+      if (parsed.length === 0) {
+        showNotice('error', 'El archivo no contiene registros válidos.');
+        return;
+      }
+      const { items: merged, preservedAlerts, preservedExpiries, preservedUxb } =
+        mergePreservedAlertsAndExpiries(parsed, itemsRef.current);
+      const saved = await replaceAllInventory(merged);
+      setItemsSynced(saved);
 
-  const pendingLoweringsCount = useMemo(
-    () => loweringAlerts.filter((a) => !a.confirmada && !a.cancelada).length,
-    [loweringAlerts]
-  );
-  const activeAlertsCount = useMemo(
-    () => items.filter((i) => i.alertaActiva).length,
-    [items]
-  );
+      const preservedParts: string[] = [];
+      if (preservedAlerts > 0) preservedParts.push(`${preservedAlerts} alertas`);
+      if (preservedExpiries > 0) preservedParts.push(`${preservedExpiries} vencimientos`);
+      if (preservedUxb > 0) preservedParts.push(`${preservedUxb} códigos con Unid./Bulto`);
 
-  // Runtime context for executeAgentTool (shared across AgentView, Modals, PutawayView)
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-
-  const runtimeContext = useMemo<InventoryRuntimeContext>(
-    () => ({
-      getItems: () => itemsRef.current,
-      getPositionCatalog: () => positions,
-      getArticleCatalog: () => articleCatalog,
-      getScheduledReplenishments: () => scheduledReplenishments,
-      getExternalReplenisherRules: () => externalRules,
-      onUpsertItem: handleUpsertItem,
-      onUpsertItemsBatch: handleUpsertItemsBatch,
-    }),
-    [
-      positions,
-      articleCatalog,
-      scheduledReplenishments,
-      externalRules,
-      handleUpsertItem,
-      handleUpsertItemsBatch,
-    ]
-  );
-
-  // Handlers
-  const handleNavigate = (tab: string, aisleFilter?: string) => {
-    setActiveTab(tab as NavTab);
-    if (aisleFilter) setAisleDrilldown(aisleFilter);
-    setSidebarOpen(false);
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  };
-
-  const handleConfirmPutaway = async (params: {
-    ubicacion: string;
-    posicion: string;
-    codigo: string;
-    descripcion: string;
-    cantidad: number;
-    fechaVencimiento: string;
-  }) => {
-    const { summaryLabel, result } = await executeAgentTool(
-      'registrar_movimiento_stock',
-      {
-        tipo: 'ingreso',
-        ubicacion: params.ubicacion,
-        posicion: params.posicion,
-        codigo: params.codigo,
-        descripcion: params.descripcion,
-        cantidad: params.cantidad,
-        fecha_vencimiento: params.fechaVencimiento,
-      },
-      runtimeContext
-    );
-    if (result.ok) {
-      showToast(summaryLabel);
-    } else {
-      showToast(String(result.error || 'No se pudo registrar el ingreso.'));
+      showNotice(
+        'success',
+        `Planilla actualizada: ${saved.length.toLocaleString('es-AR')} registros guardados en Google Sheets${
+          preservedParts.length > 0 ? ` · Conservados: ${preservedParts.join(', ')}` : ''
+        }.`
+      );
+    } catch (err: unknown) {
+      if (isSheetWriteCancelled(err)) return;
+      showNotice(
+        'error',
+        err instanceof Error ? err.message : 'No se pudo importar el archivo en Google Sheets.'
+      );
+    } finally {
+      setIsImporting(false);
     }
   };
 
-  const handleResolveAlert = async (item: InventoryItem) => {
-    const updated: InventoryItem = {
-      ...item,
-      alertaActiva: false,
-      'Última Actualizacion': formatTimestamp(),
-    };
-    try {
-      await putInventoryItem(updated);
-      handleUpsertItem(updated);
-      showToast(`Alerta marcada como revisada en ${item.Ubicación} · ${item.Posicion}.`);
-    } catch {
-      showToast('Operación cancelada.');
-    }
-  };
+  const handleJumpToPosition = useCallback(
+    (target: { ubicacion: string; posicion: string; codigo: string; recordId: string }) => {
+      setJumpTarget(target);
+      setActiveTab('posicion');
+    },
+    []
+  );
 
-  const handleBajadaAction = async (
-    alert: Level2MuleroAlert,
-    action: 'BAJADO' | 'CANCELADO'
-  ) => {
-    const nowTs = formatTimestamp();
-    const logEntry: BajadaLogEntry = {
-      fecha: nowTs.slice(0, 10),
-      hora: nowTs.slice(11, 19),
-      accion: action,
-      usuario: syncState.user?.name || 'Operador Local',
-      cuentaGoogle: syncState.user?.email || 'matiasemanuelcastroejea@gmail.com',
-      ubicacion: alert.item.Ubicación,
-      posicion: alert.item.Posicion,
-      nivel: getNivelDisplayInfo(alert.nivel, alert.item.Posicion).label,
-      codigo: alert.item.Código,
-      descripcion: alert.item.Descripción,
-      cantidad: alert.item['Stock Actual'],
-      fechaProgramada: alert.fechaProgramada,
-      turno: alert.turno,
-      tipoRepositor: alert.tipoRepositor,
-      responsable: alert.responsable,
-      motivo: alert.motivoBajada,
-    };
+  const handleSaveSchedule = useCallback(
+    async (
+      nextPlans: ScheduledReplenishment[],
+      nextExternalRules: ExternalReplenisherRule[]
+    ) => {
+      setScheduledReplenishments(nextPlans);
+      setExternalReplenisherRules(nextExternalRules);
 
-    const nextScheduled = scheduledReplenishments.map((s) => {
-      if (s.id !== alert.scheduleId) return s;
-      return {
-        ...s,
-        bajadasConfirmadas:
-          action === 'BAJADO'
-            ? Array.from(new Set([...s.bajadasConfirmadas, alert.item.id]))
-            : s.bajadasConfirmadas,
-        bajadasCanceladas:
-          action === 'CANCELADO'
-            ? Array.from(new Set([...s.bajadasCanceladas, alert.item.id]))
-            : s.bajadasCanceladas,
-      };
-    });
+      const meta = sheetMetaRef.current;
+      if (meta) {
+        saveLocalSchedule(meta.spreadsheetId, nextPlans, nextExternalRules);
+        const token = getAccessToken();
+        if (token) {
+          try {
+            await syncReplenishmentScheduleToGoogleSheet(
+              token,
+              meta,
+              nextPlans,
+              nextExternalRules
+            );
+          } catch (err: unknown) {
+            if (isGoogleAuthExpiredError(err)) {
+              handleAuthExpired(err instanceof Error ? err.message : undefined);
+              return;
+            }
+            showNotice(
+              'error',
+              err instanceof Error
+                ? `Guardado localmente, pero no se pudo sincronizar la hoja Reposicion_Programada: ${err.message}`
+                : 'No se pudo sincronizar la agenda en Google Sheets.'
+            );
+          }
+        }
+      }
+    },
+    [handleAuthExpired, showNotice]
+  );
 
-    const nextLog = [logEntry, ...bajadasLog];
-    setScheduledReplenishments(nextScheduled);
-    setBajadasLog(nextLog);
-    await saveFullStateSnapshot({
-      items: itemsRef.current,
-      scheduledReplenishments: nextScheduled,
-      bajadasLog: nextLog,
-    });
-    await recordBajadaLogEntry(logEntry);
-    showToast(
-      action === 'BAJADO'
-        ? `Bajada confirmada: ${alert.item.Ubicación} · ${alert.item.Posicion}`
-        : `Bajada omitida: ${alert.item.Ubicación} · ${alert.item.Posicion}`
-    );
-  };
+  const handleLogLoweringAction = useCallback(
+    async (
+      entry: Omit<LoweringLogEntry, 'fecha' | 'hora' | 'usuario' | 'cuentaGoogle'>
+    ) => {
+      const meta = sheetMetaRef.current;
+      const token = getAccessToken();
+      if (!meta || !token) return;
 
-  const handleCreateSchedule = (
-    draft: Omit<ScheduledReplenishment, 'id' | 'creadaEn'>
-  ) => {
-    const created: ScheduledReplenishment = {
-      ...draft,
-      id: `rep-${Date.now()}-${generateRecordId().slice(0, 4)}`,
-      creadaEn: formatTimestamp(),
-    };
-    const next = [created, ...scheduledReplenishments];
-    setScheduledReplenishments(next);
-    saveFullStateSnapshot({ items: itemsRef.current, scheduledReplenishments: next });
-    showToast(`Reposición agendada para ${created.responsable} (${created.fechaProgramada}).`);
-  };
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const fecha = formatDateISO(now);
+      const hora = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const usuario =
+        authUser?.displayName?.trim() ||
+        authUser?.email?.split('@')[0] ||
+        'Operador';
+      const cuentaGoogle = authUser?.email?.trim() || '';
 
-  if (loading) {
+      try {
+        await appendLoweringLogToGoogleSheet(token, meta, {
+          ...entry,
+          fecha,
+          hora,
+          usuario,
+          cuentaGoogle,
+        });
+      } catch (err: unknown) {
+        if (isGoogleAuthExpiredError(err)) {
+          handleAuthExpired(err instanceof Error ? err.message : undefined);
+          return;
+        }
+        throw err;
+      }
+    },
+    [authUser, handleAuthExpired]
+  );
+
+  const pendingLevel2AlertsCount = useMemo(
+    () =>
+      buildLevel2MuleroAlerts(
+        items,
+        scheduledReplenishments,
+        externalReplenisherRules
+      ).filter((a) => !a.confirmada && !a.cancelada).length,
+    [items, scheduledReplenishments, externalReplenisherRules]
+  );
+
+  // 1. Auth bootstrap loading screen (never flashes fake data)
+  if (isCheckingAuth) {
     return (
-      <div
-        style={{
-          height: '100vh',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 14,
-          background: 'var(--bg-canvas)',
-        }}
-      >
-        <div className="brand-mark" style={{ width: 48, height: 48, borderRadius: 14 }}>
-          <Boxes size={24} />
-        </div>
-        <div style={{ fontSize: 17, fontWeight: 600, letterSpacing: '-0.02em' }}>
-          Cargando Picking Altura 2.7…
-        </div>
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-          Indexando inventario, catálogo de posiciones y artículos
+      <div className="min-h-dvh bg-[#F5F5F7] flex items-center justify-center p-6">
+        <div className="bg-white rounded-[22px] border border-black/[0.07] px-8 py-7 text-center space-y-3 apple-card-shadow">
+          <div className="w-9 h-9 border-[3px] border-[#0071E3] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-semibold text-[#1D1D1F]">Verificando sesión de Google...</p>
         </div>
       </div>
     );
   }
 
+  // 2. Signed-out gate -> Apple-styled Google Sign-In screen
+  if (needsAuth) {
+    return (
+      <GoogleConnectScreen
+        isSigningIn={isSigningIn}
+        isLoadingDemo={isLoadingDemo}
+        noticeMessage={authNotice}
+        userEmail={authUser?.email}
+        onSignIn={() => void handleGoogleSignIn()}
+        onEnterLocalPreview={() => void handleEnterLocalPreview()}
+      />
+    );
+  }
+
+  const activeAlertsCount = items.reduce((acc, i) => acc + (i.alertaActiva ? 1 : 0), 0);
+
+  const tabs: Array<{
+    id: ActiveTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    alertCount?: number;
+  }> = [
+    {
+      id: 'buscador',
+      label: 'Stock',
+      shortLabel: 'Stock',
+      icon: <Search className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />,
+    },
+    {
+      id: 'reposicion',
+      label: 'Reposición',
+      shortLabel: 'Repos.',
+      icon: <PackageCheck className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />,
+    },
+    {
+      id: 'posicion',
+      label: 'Posición',
+      shortLabel: 'Posición',
+      icon: <ScanBarcode className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />,
+    },
+    {
+      id: 'ubicar',
+      label: 'Ingresar Excel',
+      shortLabel: 'Ingresar',
+      icon: <FileSpreadsheet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />,
+    },
+    {
+      id: 'control',
+      label: 'Control',
+      shortLabel: 'Control',
+      icon: <LayoutDashboard className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />,
+      alertCount: activeAlertsCount + pendingLevel2AlertsCount,
+    },
+  ];
+
   return (
-    <div className="app-shell">
-      <div
-        className={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`}
-        onClick={() => setSidebarOpen(false)}
+    <div className="min-h-dvh flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
+      {/* Hidden CSV / Excel import input */}
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".csv,.xlsx,.xls,.7,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+        onChange={handleImportCsvSelected}
+        className="hidden"
       />
 
-      {/* macOS Sidebar */}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
-        <div className="sidebar-brand">
-          <div className="brand-mark">
-            <Boxes size={18} />
-          </div>
-          <div>
-            <div className="brand-title">Picking Altura</div>
-            <div className="brand-subtitle">v2.7 · FEFO / FIFO</div>
-          </div>
-        </div>
-
-        <nav className="sidebar-nav">
-          <div className="sidebar-section-label">Operación</div>
-          <button
-            className={`nav-item ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => handleNavigate('overview')}
-          >
-            <LayoutGrid size={17} />
-            <span>Resumen</span>
-          </button>
-          <button
-            className={`nav-item ${activeTab === 'picking' ? 'active' : ''}`}
-            onClick={() => handleNavigate('picking')}
-          >
-            <Boxes size={17} />
-            <span>Picking & Stock</span>
-            <span className="nav-badge">{items.filter((i) => i['Stock Actual'] > 0).length}</span>
-          </button>
-          <button
-            className={`nav-item ${activeTab === 'putaway' ? 'active' : ''}`}
-            onClick={() => handleNavigate('putaway')}
-          >
-            <Compass size={17} />
-            <span>Ingreso Inteligente</span>
-          </button>
-
-          <div className="sidebar-section-label">Control & Agenda</div>
-          <button
-            className={`nav-item ${activeTab === 'audit' ? 'active' : ''}`}
-            onClick={() => handleNavigate('audit')}
-          >
-            <ClipboardCheck size={17} />
-            <span>Auditoría FIFO</span>
-            {audit.fifoViolations.length > 0 && (
-              <span className="nav-badge warning">{audit.fifoViolations.length}</span>
-            )}
-          </button>
-          <button
-            className={`nav-item ${activeTab === 'replenishment' ? 'active' : ''}`}
-            onClick={() => handleNavigate('replenishment')}
-          >
-            <ArrowDownToLine size={17} />
-            <span>Bajadas Altura</span>
-            {pendingLoweringsCount > 0 && (
-              <span className="nav-badge warning">{pendingLoweringsCount}</span>
-            )}
-          </button>
-          <button
-            className={`nav-item ${activeTab === 'alerts' ? 'active' : ''}`}
-            onClick={() => handleNavigate('alerts')}
-          >
-            <AlertTriangle size={17} />
-            <span>Alertas & Control</span>
-            {activeAlertsCount > 0 && (
-              <span className="nav-badge danger">{activeAlertsCount}</span>
-            )}
-          </button>
-
-          <div className="sidebar-section-label">Inteligencia</div>
-          <button
-            className={`nav-item ${activeTab === 'agent' ? 'active' : ''}`}
-            onClick={() => handleNavigate('agent')}
-          >
-            <Sparkles size={17} />
-            <span>Asistente IA</span>
-          </button>
-        </nav>
-
-        <div className="sidebar-footer">
-          <button className="sync-pill-card" onClick={() => setShowSheetsModal(true)}>
-            <span
-              className={`status-dot ${syncState.mode === 'snapshot' ? 'blue' : 'green'}`}
-            />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {syncState.spreadsheetName}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                {syncState.mode === 'google-oauth'
-                  ? 'Google Sheets en vivo'
-                  : syncState.mode === 'vercel-api'
-                  ? 'Vercel API en vivo'
-                  : `Base sincronizada · ${formatDateISO()}`}
-              </div>
+      {/* Apple Frosted Top Navigation Bar */}
+      <header className="sticky top-0 z-30 h-[56px] sm:h-[60px] apple-glass text-[#1D1D1F] border-b border-black/[0.08] shrink-0">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Left: Brand & Connected Sheet */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink">
+            <div className="w-8 h-8 rounded-[10px] bg-gradient-to-b from-[#1D1D1F] to-[#3A3A3C] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Boxes className="w-4 h-4" />
             </div>
-          </button>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-[15px] font-semibold tracking-[-0.02em] leading-none truncate text-[#1D1D1F]">
+                Picking de Altura
+              </h1>
+              <button
+                type="button"
+                onClick={isLocalPreview ? () => void handleGoogleSignIn() : handleOpenPicker}
+                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#6E6E73] hover:text-[#0071E3] font-medium max-w-[165px] sm:max-w-[220px] truncate transition-colors"
+                title={
+                  isLocalPreview
+                    ? 'Conectar con Google Sheets en vivo'
+                    : 'Cambiar planilla de Google Drive'
+                }
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isLocalPreview ? 'bg-[#0071E3]' : 'bg-[#34C759]'
+                  }`}
+                />
+                <span className="truncate">
+                  {sheetMeta ? sheetMeta.spreadsheetTitle : 'Elegir planilla'}
+                </span>
+                <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center: Apple Segmented Control Navigation */}
+          <nav className="hidden md:flex items-center gap-0.5 bg-black/[0.05] p-1 rounded-xl border border-black/[0.05]">
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`min-h-[34px] px-2.5 lg:px-3 rounded-[9px] text-[12.5px] flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-white text-[#0071E3] font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'text-[#6E6E73] font-medium hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {tab.alertCount !== undefined && tab.alertCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full font-mono text-[10.5px] font-bold leading-none tabular-nums ${
+                        active
+                          ? 'bg-[#FF3B30] text-white'
+                          : 'bg-[#FF3B30]/12 text-[#D70015]'
+                      }`}
+                    >
+                      {tab.alertCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Sync / Import / Backup CSV / Logout */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isLocalPreview ? (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="min-h-[34px] px-3 rounded-[10px] bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs disabled:opacity-40 transition-colors"
+                title="Conectar con Google Sheets en vivo"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSigningIn ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Conectar Sheets</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSyncing || isLoadingSheet || !sheetMeta}
+                onClick={() => sheetMeta && void loadSelectedSpreadsheet(sheetMeta.spreadsheetId)}
+                className="min-h-[34px] px-3 rounded-[10px] bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs disabled:opacity-40 transition-colors"
+                title="Sincronizar ahora desde Google Sheets"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden xl:inline">{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isImporting || isLoadingSheet || !sheetMeta}
+              onClick={() => importFileRef.current?.click()}
+              className="hidden sm:flex min-h-[34px] px-2.5 rounded-[10px] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.1] text-xs font-medium items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs disabled:opacity-40 transition-colors"
+              title="Importar archivo Excel o CSV"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#6E6E73]" />
+              <span className="hidden lg:inline">Importar</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isLoadingSheet || items.length === 0}
+              onClick={handleExportCsv}
+              className="min-h-[34px] px-2.5 rounded-[10px] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.1] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs disabled:opacity-40 transition-colors"
+              title="Descargar copia CSV de respaldo"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0071E3]" />
+              <span className="hidden lg:inline">CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="min-h-[34px] px-2.5 rounded-[10px] bg-black/[0.04] hover:bg-[#FF3B30]/12 hover:text-[#D70015] text-[#6E6E73] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              title={authUser?.email ? `Cerrar sesión (${authUser.email})` : 'Salir'}
+              aria-label="Cerrar sesión"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-      </aside>
+      </header>
+
+      {/* Non-intrusive notification banner */}
+      {notice && (
+        <div className="max-w-7xl mx-auto w-full px-3 sm:px-5 pt-3">
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
+              notice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-950'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {notice.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              )}
+              <span className="truncate">{notice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="p-1 rounded hover:bg-black/5 shrink-0"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
-      <div className="main-area">
-        <header className="topbar">
-          <div className="topbar-left" style={{ flex: 1 }}>
-            <button
-              className="mobile-menu-btn"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Abrir menú"
-            >
-              <Menu size={20} />
-            </button>
-
-            <div className="topbar-search">
-              <Search size={15} />
-              <input
-                ref={searchInputRef}
-                placeholder="Buscar código, producto, marca o posición en toda la base..."
-                value={globalSearch}
-                onChange={(e) => {
-                  setGlobalSearch(e.target.value);
-                  if (e.target.value.trim() && activeTab !== 'picking') {
-                    setActiveTab('picking');
-                  }
+      <main className="flex-1 w-full px-2.5 sm:px-5 pt-3 pb-20 md:pb-6">
+        {isLoadingSheet ? (
+          <div className="max-w-md mx-auto mt-16 bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
+            <div className="w-10 h-10 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <h2 className="text-base font-bold text-slate-900">
+              Leyendo planilla desde Google Drive...
+            </h2>
+            <p className="text-xs text-slate-500">
+              Cargando posiciones de stock y hoja Artículos con Unidades por Bulto.
+            </p>
+          </div>
+        ) : sheetError && !sheetMeta ? (
+          <div className="max-w-md mx-auto mt-16 bg-white rounded-2xl border border-red-200 p-6 text-center space-y-3">
+            <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900">
+              No se pudo conectar con la planilla
+            </h2>
+            <p className="text-sm text-slate-600">{sheetError}</p>
+            <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleOpenPicker}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-900 text-white text-sm font-bold"
+              >
+                Elegir otra planilla
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const token = getAccessToken();
+                  if (token) void discoverAndLoadSpreadsheet(token);
+                  else handleAuthExpired();
                 }}
-              />
-              <span className="kbd-hint">⌘K</span>
+                className="min-h-[44px] px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-bold"
+              >
+                Reintentar
+              </button>
             </div>
           </div>
-
-          <div className="topbar-actions">
+        ) : !sheetMeta ? (
+          <div className="max-w-md mx-auto mt-16 bg-white rounded-2xl border border-slate-200 p-7 text-center space-y-4">
+            <FileSpreadsheet className="w-10 h-10 text-emerald-600 mx-auto" />
+            <div className="space-y-1">
+              <h2 className="text-base font-extrabold text-slate-900">
+                Seleccioná tu planilla de depósito
+              </h2>
+              <p className="text-xs text-slate-600">
+                Elegí <span className="font-mono font-semibold">Picking_Altura_2.7</span> desde tu Google Drive para empezar a operar en vivo.
+              </p>
+            </div>
             <button
-              className="btn btn-secondary btn-icon"
-              onClick={handleSyncNow}
-              title="Sincronizar con Google Sheets"
-              disabled={syncState.syncing}
+              type="button"
+              onClick={handleOpenPicker}
+              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold"
             >
-              <RefreshCw size={15} />
-            </button>
-            <button
-              className="btn btn-secondary btn-icon"
-              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              title="Cambiar aspecto Claro / Oscuro"
-            >
-              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => setMovementModal({ mode: 'ingreso' })}
-            >
-              <Plus size={15} /> Movimiento
+              Abrir selector de planillas
             </button>
           </div>
-        </header>
+        ) : (
+          <>
+            {activeTab === 'posicion' && (
+              <PositionControlTab
+                items={items}
+                positionCatalog={positionCatalog}
+                articleCatalog={articleCatalog}
+                onUpsertItem={handleUpsertItem}
+                onUpsertItemsBatch={handleUpsertItemsBatch}
+                onUpdateUnitsPerCase={handleUpdateUnitsPerCase}
+                initialTarget={jumpTarget}
+                onClearInitialTarget={() => setJumpTarget(null)}
+              />
+            )}
 
-        <main className="page-container">
-          {activeTab === 'overview' && (
-            <OverviewView
-              items={items}
-              positions={positions}
-              audit={audit}
-              loweringAlerts={loweringAlerts}
-              onNavigate={handleNavigate}
+            <div className={activeTab === 'ubicar' ? 'block' : 'hidden'}>
+              <PutawayExcelTab
+                items={items}
+                positionCatalog={positionCatalog}
+                articleCatalog={articleCatalog}
+                onUpsertItem={handleUpsertItem}
+                onUpdateUnitsPerCase={handleUpdateUnitsPerCase}
+                onJumpToPosition={handleJumpToPosition}
+              />
+            </div>
+
+            <div className={activeTab === 'reposicion' ? 'block' : 'hidden'}>
+              <ReplenishmentTab
+                items={items}
+                articleCatalog={articleCatalog}
+                scheduledReplenishments={scheduledReplenishments}
+                externalReplenisherRules={externalReplenisherRules}
+                onSaveSchedule={handleSaveSchedule}
+                onUpsertItem={handleUpsertItem}
+                onUpdateUnitsPerCase={handleUpdateUnitsPerCase}
+                onJumpToPosition={handleJumpToPosition}
+                onOpenControlLevel2={() => setActiveTab('control')}
+                onTriggerImportBase={() => importFileRef.current?.click()}
+              />
+            </div>
+
+            {activeTab === 'buscador' && (
+              <StockSearchTab
+                items={items}
+                articleCatalog={articleCatalog}
+                onUpsertItem={handleUpsertItem}
+                onUpdateUnitsPerCase={handleUpdateUnitsPerCase}
+                onJumpToPosition={handleJumpToPosition}
+              />
+            )}
+
+            <div className={activeTab === 'control' ? 'block' : 'hidden'}>
+              <ControlPanelTab
+                items={items}
+                positionCatalog={positionCatalog}
+                scheduledReplenishments={scheduledReplenishments}
+                externalReplenisherRules={externalReplenisherRules}
+                onSaveSchedule={handleSaveSchedule}
+                onLogLoweringAction={handleLogLoweringAction}
+                currentUser={
+                  authUser
+                    ? {
+                        name:
+                          authUser.displayName?.trim() ||
+                          authUser.email?.split('@')[0] ||
+                          'Operador',
+                        email: authUser.email?.trim() || '',
+                      }
+                    : null
+                }
+                onUpsertItem={handleUpsertItem}
+                onJumpToPosition={handleJumpToPosition}
+              />
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* Floating Agente IA Chat Drawer + Bubble (available over any tab) */}
+      {sheetMeta && (
+        <>
+          <div
+            className={`${
+              isAgentOpen ? 'flex' : 'hidden'
+            } fixed bottom-36 md:bottom-24 right-3 md:right-6 left-3 sm:left-auto sm:w-[430px] h-[68dvh] max-h-[620px] z-40 rounded-2xl shadow-2xl border border-slate-200 bg-white overflow-hidden flex-col`}
+            role="dialog"
+            aria-label="Chat del Agente IA"
+          >
+            <AgentChatTab
+              getItems={getItems}
+              getPositionCatalog={getPositionCatalog}
+              getArticleCatalog={getArticleCatalog}
+              getScheduledReplenishments={getScheduledReplenishments}
+              getExternalReplenisherRules={getExternalReplenisherRules}
+              onUpsertItem={handleUpsertItem}
+              onUpsertItemsBatch={handleUpsertItemsBatch}
+              totalItemsCount={items.length}
+              compactDrawer
+              onClose={() => setIsAgentOpen(false)}
             />
-          )}
+          </div>
 
-          {activeTab === 'picking' && (
-            <PickingView
-              items={items}
-              initialAisleFilter={aisleDrilldown}
-              globalQuery={globalSearch}
-              onClearGlobalQuery={() => setGlobalSearch('')}
-              onOpenMovement={(mode, item) => setMovementModal({ mode, item })}
-            />
-          )}
-
-          {activeTab === 'putaway' && (
-            <PutawayView
-              items={items}
-              positions={positions}
-              articleCatalog={articleCatalog}
-              onConfirmPutaway={handleConfirmPutaway}
-            />
-          )}
-
-          {activeTab === 'audit' && (
-            <AuditView
-              items={items}
-              positions={positions}
-              audit={audit}
-              onMoveFromAudit={(item) => setMovementModal({ mode: 'editar', item })}
-            />
-          )}
-
-          {activeTab === 'replenishment' && (
-            <ReplenishmentView
-              alerts={loweringAlerts}
-              scheduled={scheduledReplenishments}
-              externalRules={externalRules}
-              bajadasLog={bajadasLog}
-              onConfirmBajada={(alert) => handleBajadaAction(alert, 'BAJADO')}
-              onCancelBajada={(alert) => handleBajadaAction(alert, 'CANCELADO')}
-              onCreateSchedule={handleCreateSchedule}
-            />
-          )}
-
-          {activeTab === 'alerts' && (
-            <AlertsView
-              items={items}
-              onResolveAlert={handleResolveAlert}
-              onEditItem={(item) => setMovementModal({ mode: 'editar', item })}
-            />
-          )}
-
-          {activeTab === 'agent' && <AgentView runtimeContext={runtimeContext} />}
-        </main>
-      </div>
-
-      {/* Modals */}
-      {movementModal && (
-        <MovementModal
-          mode={movementModal.mode}
-          item={movementModal.item}
-          runtimeContext={runtimeContext}
-          onClose={() => setMovementModal(null)}
-          onSuccess={(summary) => showToast(summary)}
-        />
+          <button
+            type="button"
+            onClick={() => setIsAgentOpen((prev) => !prev)}
+            className={`fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 h-12 px-4 rounded-full shadow-lg border transition-all flex items-center gap-2 font-semibold text-xs sm:text-sm active:scale-[0.97] ${
+              isAgentOpen
+                ? 'bg-[#1D1D1F] hover:bg-[#2C2C2E] text-white border-black/15'
+                : 'bg-[#0071E3] hover:bg-[#0077ED] text-white border-white/20'
+            }`}
+            title={isAgentOpen ? 'Cerrar Agente IA' : 'Abrir Agente IA'}
+            aria-label={isAgentOpen ? 'Cerrar Agente IA' : 'Abrir Agente IA'}
+          >
+            {isAgentOpen ? (
+              <>
+                <X className="w-4.5 h-4.5 shrink-0" />
+                <span>Cerrar IA</span>
+              </>
+            ) : (
+              <>
+                <Bot className="w-4.5 h-4.5 shrink-0" />
+                <span>Agente IA</span>
+              </>
+            )}
+          </button>
+        </>
       )}
 
-      {showSheetsModal && (
-        <SheetsConfigModal
-          syncState={syncState}
-          googleClientId={googleClientId}
-          onChangeGoogleClientId={setGoogleClientId}
-          onConnectOAuth={handleConnectOAuth}
-          onSyncNow={handleSyncNow}
-          onToggleConfirmWrite={(val) =>
-            setSyncState((prev) => ({ ...prev, confirmBeforeSheetWrite: val }))
-          }
-          onClose={() => setShowSheetsModal(false)}
-        />
-      )}
-
-      {pendingConfirm && (
-        <SheetConfirmModal
-          summary={pendingConfirm.summary}
-          onConfirm={() => {
-            pendingConfirm.resolve(true);
-            setPendingConfirm(null);
-          }}
-          onCancel={() => {
-            pendingConfirm.resolve(false);
-            setPendingConfirm(null);
-          }}
-        />
-      )}
-
-      {toast && (
-        <div className="toast" role="status">
-          <CheckCircle2 size={16} style={{ color: 'var(--accent-green-dot)', flexShrink: 0 }} />
-          <span>{toast}</span>
+      {/* Mobile Fixed iOS Frosted Tab Bar */}
+      <nav
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 apple-glass border-t border-black/[0.08] pb-safe"
+        aria-label="Navegación principal"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex flex-col items-center justify-center gap-1 transition-colors relative ${
+                  active ? 'text-[#0071E3]' : 'text-[#86868B] hover:text-[#1D1D1F]'
+                }`}
+              >
+                <div className="relative">
+                  {tab.icon}
+                  {tab.alertCount !== undefined && tab.alertCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#FF3B30] text-white font-mono text-[10px] font-bold leading-4 text-center tabular-nums">
+                      {tab.alertCount > 99 ? '99+' : tab.alertCount}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] font-semibold tracking-tight leading-none truncate max-w-full px-0.5">
+                  {tab.shortLabel}
+                </span>
+              </button>
+            );
+          })}
         </div>
-      )}
+      </nav>
+
+      {/* Spreadsheet Picker Modal */}
+      <SpreadsheetPickerModal
+        isOpen={showSheetPicker}
+        files={driveFiles}
+        selectedId={sheetMeta?.spreadsheetId ?? null}
+        isLoadingFiles={isLoadingDriveFiles}
+        canClose={Boolean(sheetMeta)}
+        onSelect={(file) => void loadSelectedSpreadsheet(file.id)}
+        onRefreshList={() => void handleRefreshDriveList()}
+        onClose={() => setShowSheetPicker(false)}
+      />
+
+      {/* Explicit Confirmation Modal before EVERY Google Sheets write */}
+      <SheetWriteConfirmModal
+        request={pendingConfirm?.payload ?? null}
+        isExecuting={isExecutingWrite}
+        onCancel={() => pendingConfirm?.cancel()}
+        onConfirm={() => void pendingConfirm?.execute()}
+      />
     </div>
   );
 }
-
-export default App;

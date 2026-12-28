@@ -188,6 +188,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).json({ ok: true });
       }
 
+      if (action === 'syncReplenishments' && Array.isArray(req.body?.rows)) {
+        const range = encodeURIComponent(`'Reposicion_Programada'!A:S`);
+        await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${range}:clear`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const putRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${range}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ values: req.body.rows }),
+          }
+        );
+        if (!putRes.ok) {
+          return res.status(putRes.status).json({ ok: false, error: await putRes.text() });
+        }
+        return res.status(200).json({ ok: true });
+      }
+
       return res.status(400).json({ ok: false, error: 'Acción no soportada.' });
     }
 
