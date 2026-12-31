@@ -40,9 +40,9 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
       <header className="h-14 apple-glass border-b border-black/[0.08] px-4 sm:px-6 flex items-center justify-between sticky top-0 z-20">
         <div className="flex items-center gap-2.5">
           <img
-            src="/logo.png"
+            src="/logo_sin_fondo.png"
             alt="MAT IA · SGA - Gestión de Almacén"
-            className="w-9 h-9 rounded-[9px] object-contain shrink-0 shadow-xs"
+            className="w-9 h-9 object-contain shrink-0"
           />
           <div>
             <h1 className="text-[15px] font-semibold tracking-[-0.02em] leading-none text-[#1D1D1F]">
