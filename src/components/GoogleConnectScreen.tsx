@@ -41,8 +41,8 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
         <div className="flex items-center gap-2.5">
           <img
             src="/logo.png"
-            alt="SGA - Gestión de Almacén"
-            className="w-8 h-8 rounded-full object-contain shrink-0 shadow-xs"
+            alt="MAT IA · SGA - Gestión de Almacén"
+            className="w-9 h-9 rounded-[9px] object-contain shrink-0 shadow-xs"
           />
           <div>
             <h1 className="text-[15px] font-semibold tracking-[-0.02em] leading-none text-[#1D1D1F]">
@@ -84,12 +84,14 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-5">
         <div className="w-full max-w-[468px] bg-white rounded-[24px] border border-black/[0.07] apple-card-shadow overflow-hidden">
-          <div className="px-6 pt-5 pb-4 text-center space-y-2 border-b border-black/[0.06]">
-            <img
-              src="/logo.png"
-              alt="SGA - Gestión de Almacén"
-              className="w-14 h-14 rounded-full object-contain mx-auto shadow-sm"
-            />
+          <div className="px-6 pt-5 pb-4 text-center space-y-2.5 border-b border-black/[0.06]">
+            <div className="inline-flex items-center justify-center px-5 py-2.5 rounded-2xl bg-[#0B1426] border border-white/10 shadow-sm mx-auto">
+              <img
+                src="/sga_horiz.png"
+                alt="MAT IA · SGA - Gestión de Almacén"
+                className="h-12 sm:h-14 w-auto object-contain"
+              />
+            </div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#0071E3]/[0.09] text-[#0071E3] text-[11px] font-semibold tracking-tight">
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Conexión directa · Solo Picking_Altura_2.7</span>

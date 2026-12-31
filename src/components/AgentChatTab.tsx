@@ -9,7 +9,6 @@ import {
   Bot,
   User,
   Wrench,
-  Sparkles,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -510,9 +509,11 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
         }
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-[10px] bg-[#0071E3] text-white flex items-center justify-center shrink-0 shadow-xs">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="Mat IA"
+            className="w-9 h-9 rounded-[9px] object-contain shrink-0 shadow-xs"
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <h2 className="text-sm font-semibold leading-tight truncate text-[#1D1D1F]">

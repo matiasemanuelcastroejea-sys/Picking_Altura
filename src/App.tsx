@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
   Download,
   Upload,
   Search,
@@ -1417,8 +1416,8 @@ export default function App() {
           <div className="flex items-center gap-2.5 min-w-0 shrink">
             <img
               src="/logo.png"
-              alt="SGA - Gestión de Almacén"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-contain shrink-0 shadow-xs"
+              alt="MAT IA · SGA - Gestión de Almacén"
+              className="w-9 h-9 rounded-[9px] object-contain shrink-0 shadow-xs"
             />
             <div className="min-w-0">
               <h1 className="text-sm sm:text-[15px] font-semibold tracking-[-0.02em] leading-none truncate text-[#1D1D1F]">
@@ -1806,7 +1805,11 @@ export default function App() {
               </>
             ) : (
               <>
-                <Bot className="w-4.5 h-4.5 shrink-0" />
+                <img
+                  src="/logo.png"
+                  alt="Mat IA"
+                  className="w-7 h-7 rounded-[7px] object-contain shrink-0"
+                />
                 <span>{dailyClosePromptDue ? 'Mat IA · Cierre del día' : 'Mat IA'}</span>
                 {dailyClosePromptDue && (
                   <span className="w-2 h-2 rounded-full bg-white animate-pulse shrink-0" />
