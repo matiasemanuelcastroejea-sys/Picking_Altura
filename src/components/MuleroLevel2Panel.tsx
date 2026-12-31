@@ -124,6 +124,7 @@ export const MuleroLevel2Panel: React.FC<MuleroLevel2PanelProps> = ({
       if (filter === 'pendientes' && !isPending) return false;
       if (filter === 'bajadas' && !g.confirmada) return false;
       if (filter === 'canceladas' && !g.cancelada) return false;
+      if (filter === 'todas' && g.cancelada) return false;
       if (filter === 'hoy' && (!isPending || g.fechaProgramada !== todayISO)) return false;
       if (filter === 'manana' && (!isPending || g.fechaProgramada !== tomorrowISO)) return false;
       if (filter === 'internos' && (!isPending || g.tipoRepositor !== 'INTERNO')) return false;
@@ -384,7 +385,7 @@ export const MuleroLevel2Panel: React.FC<MuleroLevel2PanelProps> = ({
             {counts.externos}
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
-            {counts.bajadas} bajadas · {counts.canceladas} canceladas
+            {counts.bajadas} bajadas completadas
           </p>
         </button>
       </div>
@@ -400,8 +401,8 @@ export const MuleroLevel2Panel: React.FC<MuleroLevel2PanelProps> = ({
               { id: 'internos', label: `Internos (${counts.internos})` },
               { id: 'externos', label: `Externos (${counts.externos})` },
               { id: 'bajadas', label: `Ya bajadas (${counts.bajadas})` },
-              { id: 'canceladas', label: `Canceladas (${counts.canceladas})` },
-              { id: 'todas', label: `Todas (${groupedAlerts.length})` },
+              { id: 'canceladas', label: 'Canceladas' },
+              { id: 'todas', label: `Todas (${counts.pendientes + counts.bajadas})` },
             ] as Array<{ id: MuleroFilter; label: string }>
           ).map((btn) => (
             <button

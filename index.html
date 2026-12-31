@@ -6,7 +6,7 @@
     <title>SGA - Gestión de Almacén</title>
     <meta
       name="description"
-      content="SGA - Gestión de Almacén con control de inventario FEFO/FIFO conectado a Google Sheets, escáner de códigos, reposición, ingreso por Excel y Agente IA."
+      content="SGA - Gestión de Almacén con control de inventario FEFO/FIFO conectado a Google Sheets, escáner de códigos, reposición, ingreso por Excel y Mat IA."
     />
     <meta name="theme-color" content="#F5F5F7" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -21,6 +21,15 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      try {
+        if (localStorage.getItem('sga_theme_mode_v1') === 'dark') {
+          document.documentElement.classList.add('dark');
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', '#0B0B0D');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body class="bg-[#F5F5F7] text-[#1D1D1F] antialiased selection:bg-[#0071E3]/15 selection:text-[#1D1D1F]">
     <div id="root"></div>

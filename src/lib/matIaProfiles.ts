@@ -321,7 +321,16 @@ export function buildUserDailyActivitySummary(params: {
     }
   };
 
+function isNonCountableActivity(accion: string): boolean {
+  const norm = normalizeText(accion);
+  if (!norm) return false;
+  if (norm === 'cancelado' || norm === 'cancelada' || norm.includes('cancelad')) return true;
+  if (norm.includes('descargar excel') || norm.includes('exportar excel')) return true;
+  return false;
+}
+
   let totalBajadas = 0;
+  let sawLoweringSheetRowsForUser = false;
 
   // 1. Registro_Bajadas: Fecha(0), Hora(1), Acción(2), Usuario(3), Cuenta Google(4), Ubicación(5), Posición(6), Nivel(7), Código(8), Descripción(9), Cantidad(10), ..., Motivo(15)
   const loweringRows = params.loweringMatrix ?? [];
@@ -332,12 +341,14 @@ export function buildUserDailyActivitySummary(params: {
     const rowEmail = normalizeEmail(row[4]);
     if (rowDate !== todayISO || rowEmail !== targetEmail) continue;
 
+    sawLoweringSheetRowsForUser = true;
     const rawAccion = String(row[2] ?? '').trim().toUpperCase();
+    // Los movimientos CANCELADO se registran en la planilla pero NO se contabilizan en indicadores
+    if (rawAccion === 'CANCELADO' || isNonCountableActivity(rawAccion)) continue;
+
     const accionLabel =
       rawAccion === 'BAJADO'
         ? 'Bajadas en altura realizadas'
-        : rawAccion === 'CANCELADO'
-        ? 'Bajadas en altura canceladas'
         : rawAccion === 'REABIERTO'
         ? 'Bajadas en altura reabiertas'
         : `Bajada en altura (${rawAccion || 'acción'})`;
@@ -358,7 +369,6 @@ export function buildUserDailyActivitySummary(params: {
   }
 
   // 2. Registro_Actividad: Fecha(0), Hora(1), Usuario(2), Cuenta Google(3), Módulo(4), Acción(5), Ubicación(6), Posición(7), Código(8), Descripción(9), Cantidad(10), Detalle(11)
-  const hasLoweringRowsFromDedicatedSheet = recentRows.length > 0;
   const activityRows = params.activityMatrix ?? [];
   for (let r = 1; r < activityRows.length; r++) {
     const row = activityRows[r];
@@ -369,9 +379,10 @@ export function buildUserDailyActivitySummary(params: {
 
     const modulo = String(row[4] ?? '').trim();
     const accion = String(row[5] ?? '').trim();
-    // Evitar duplicar bajadas si ya se leyeron desde Registro_Bajadas y excluir cierres diarios del conteo operativo
+    // Evitar duplicar bajadas si ya se leyeron desde Registro_Bajadas y excluir cierres diarios, CANCELADO y Descargar Excel de los indicadores
     if (modulo.toLowerCase() === 'cierre diario') continue;
-    if (hasLoweringRowsFromDedicatedSheet && modulo.toLowerCase() === 'bajada en altura') {
+    if (isNonCountableActivity(accion)) continue;
+    if (sawLoweringSheetRowsForUser && modulo.toLowerCase() === 'bajada en altura') {
       continue;
     }
 

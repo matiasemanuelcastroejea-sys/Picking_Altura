@@ -119,15 +119,18 @@ export const ReplenishmentScheduleSection: React.FC<ReplenishmentScheduleSection
           codigosEspecificos: plan.codigosEspecificos,
           posicionesEspecificas: effectivePositions,
         });
-        const level2Items = products.flatMap((p) => p.level2Positions);
         const confirmedSet = new Set(plan.bajadasConfirmadas);
-        const loweredCount = level2Items.filter((l) => confirmedSet.has(l.item.id)).length;
+        const cancelledSet = new Set(plan.bajadasCanceladas ?? []);
+        const activeLevel2Items = products
+          .flatMap((p) => p.level2Positions)
+          .filter((l) => !cancelledSet.has(l.item.id));
+        const loweredCount = activeLevel2Items.filter((l) => confirmedSet.has(l.item.id)).length;
         return {
           plan,
           products,
-          level2Count: level2Items.length,
+          level2Count: activeLevel2Items.length,
           loweredCount,
-          pendingLevel2Count: Math.max(0, level2Items.length - loweredCount),
+          pendingLevel2Count: Math.max(0, activeLevel2Items.length - loweredCount),
         };
       })
       .sort((a, b) => {

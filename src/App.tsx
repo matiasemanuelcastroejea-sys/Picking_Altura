@@ -13,6 +13,8 @@ import {
   LayoutDashboard,
   RefreshCw,
   LogOut,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -202,6 +204,18 @@ function buildSingleItemConfirmPayload(
 }
 
 const ACTIVE_TAB_STORAGE_KEY = 'picking_de_altura_active_tab';
+const THEME_STORAGE_KEY = 'sga_theme_mode_v1';
+
+function loadSavedDarkMode(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return false;
+}
 
 function loadSavedActiveTab(): ActiveTab {
   try {
@@ -226,7 +240,25 @@ function loadSavedActiveTab(): ActiveTab {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(loadSavedActiveTab);
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(loadSavedDarkMode);
   const [isAgentOpen, setIsAgentOpen] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDarkMode);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDarkMode ? '#0B0B0D' : '#F5F5F7');
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, isDarkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isDarkMode]);
+
+  const toggleDarkMode = useCallback(() => {
+    setIsDarkMode((prev) => !prev);
+  }, []);
 
   // Auth & Google Workspace connection state
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -1317,6 +1349,8 @@ export default function App() {
         isLoadingDemo={isLoadingDemo}
         noticeMessage={authNotice}
         userEmail={authUser?.email}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={toggleDarkMode}
         onSignIn={() => void handleGoogleSignIn()}
         onEnterLocalPreview={() => void handleEnterLocalPreview()}
       />
@@ -1485,6 +1519,20 @@ export default function App() {
             >
               <Download className="w-3.5 h-3.5 text-[#0071E3]" />
               <span className="hidden lg:inline">CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className="min-h-[34px] min-w-[34px] px-2 rounded-[10px] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.1] text-xs font-medium flex items-center justify-center whitespace-nowrap shrink-0 shadow-2xs transition-colors"
+              title={isDarkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              aria-label={isDarkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            >
+              {isDarkMode ? (
+                <Sun className="w-3.5 h-3.5 text-[#FFD070]" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-[#6E6E73]" />
+              )}
             </button>
 
             <button

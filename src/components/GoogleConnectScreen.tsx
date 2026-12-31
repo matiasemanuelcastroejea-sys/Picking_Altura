@@ -6,6 +6,8 @@ import {
   AlertTriangle,
   Sparkles,
   ExternalLink,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { PROJECT_SPREADSHEET_ID } from '../lib/googleSheets';
 
@@ -14,6 +16,8 @@ interface GoogleConnectScreenProps {
   isLoadingDemo?: boolean;
   noticeMessage: string | null;
   userEmail?: string | null;
+  isDarkMode?: boolean;
+  onToggleDarkMode?: () => void;
   onSignIn: () => void;
   onEnterLocalPreview?: () => void;
 }
@@ -23,6 +27,8 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
   isLoadingDemo = false,
   noticeMessage,
   userEmail,
+  isDarkMode = false,
+  onToggleDarkMode,
   onSignIn,
   onEnterLocalPreview,
 }) => {
@@ -48,15 +54,32 @@ export const GoogleConnectScreen: React.FC<GoogleConnectScreenProps> = ({
           </div>
         </div>
 
-        <a
-          href={sheetUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0071E3] hover:text-[#0062C4] px-3 py-1.5 rounded-full bg-[#0071E3]/[0.08] hover:bg-[#0071E3]/[0.14] transition-colors"
-        >
-          <span>Picking_Altura_2.7</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
+        <div className="flex items-center gap-2">
+          {onToggleDarkMode && (
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="min-h-[34px] min-w-[34px] px-2 rounded-full bg-black/[0.05] hover:bg-black/[0.08] text-[#1D1D1F] flex items-center justify-center transition-colors"
+              title={isDarkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              aria-label={isDarkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            >
+              {isDarkMode ? (
+                <Sun className="w-4 h-4 text-[#FFD070]" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#6E6E73]" />
+              )}
+            </button>
+          )}
+          <a
+            href={sheetUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0071E3] hover:text-[#0062C4] px-3 py-1.5 rounded-full bg-[#0071E3]/[0.08] hover:bg-[#0071E3]/[0.14] transition-colors"
+          >
+            <span>Picking_Altura_2.7</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-5">
