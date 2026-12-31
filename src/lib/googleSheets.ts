@@ -1,10 +1,13 @@
 import type {
   ActivityLogEntry,
+  DailyCloseEntry,
   ExternalReplenisherRule,
   InventoryItem,
   LoweringLogEntry,
+  MatIaUserProfile,
   PositionCatalogSlot,
   ScheduledReplenishment,
+  UserDailyActivitySummary,
 } from '../types';
 import {
   applyArticleCatalogToInventory,
@@ -29,6 +32,14 @@ import {
   serializeScheduleToSheetRows,
 } from './replenishmentSchedule';
 import { ACTIVITY_LOG_HEADERS, ACTIVITY_LOG_SHEET_TITLE } from './activityLog';
+import {
+  buildUserDailyActivitySummary,
+  DAILY_CLOSE_HEADERS,
+  DAILY_CLOSE_SHEET_TITLE,
+  parseMatIaUsersFromSheetMatrix,
+  USERS_MATIA_HEADERS,
+  USERS_MATIA_SHEET_TITLE,
+} from './matIaProfiles';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -103,6 +114,8 @@ export interface SheetConnectionMeta {
   scheduleSheetTitle?: string;
   loweringLogSheetTitle?: string;
   activityLogSheetTitle?: string;
+  usersMatIaSheetTitle?: string;
+  dailyCloseSheetTitle?: string;
   allSheetTitles: string[];
 }
 
@@ -354,6 +367,7 @@ export async function loadSpreadsheetData(
   articleCatalog: Map<string, ArticleCatalogEntry>;
   scheduledReplenishments: ScheduledReplenishment[];
   externalReplenisherRules: ExternalReplenisherRule[];
+  matIaUsers: MatIaUserProfile[];
 }> {
   const metaResp = await workspaceFetch<SpreadsheetMetadataResponse>(
     `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title,index)`,
@@ -409,8 +423,11 @@ export async function loadSpreadsheetData(
   let scheduleSheetTitle: string | undefined;
   let loweringLogSheetTitle: string | undefined;
   let activityLogSheetTitle: string | undefined;
+  let usersMatIaSheetTitle: string | undefined;
+  let dailyCloseSheetTitle: string | undefined;
   let scheduledReplenishments: ScheduledReplenishment[] = [];
   let externalReplenisherRules: ExternalReplenisherRule[] = [];
+  let matIaUsers: MatIaUserProfile[] = [];
   let articlesSheetTitle: string | undefined;
   let articlesHeaders: string[] | undefined;
   let articlesColMap: ArticlesColumnMap | undefined;
@@ -442,6 +459,23 @@ export async function loadSpreadsheetData(
       /registro.*activid/i.test(sec.title)
     ) {
       activityLogSheetTitle = sec.title;
+      continue;
+    }
+
+    if (
+      sec.title.trim().toLowerCase() === USERS_MATIA_SHEET_TITLE.toLowerCase() ||
+      /usuarios.*mat.*ia/i.test(sec.title)
+    ) {
+      usersMatIaSheetTitle = sec.title;
+      matIaUsers = parseMatIaUsersFromSheetMatrix(sec.values);
+      continue;
+    }
+
+    if (
+      sec.title.trim().toLowerCase() === DAILY_CLOSE_SHEET_TITLE.toLowerCase() ||
+      /cierre.*diari/i.test(sec.title)
+    ) {
+      dailyCloseSheetTitle = sec.title;
       continue;
     }
 
@@ -511,6 +545,44 @@ export async function loadSpreadsheetData(
     mainSheet.values.length
   );
 
+  // Si todavía no existe la pestaña Usuarios_MatIA, crearla automáticamente con cabeceras listas
+  if (!usersMatIaSheetTitle) {
+    try {
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(metaResp.spreadsheetId)}:batchUpdate`,
+        token,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requests: [
+              {
+                addSheet: {
+                  properties: {
+                    title: USERS_MATIA_SHEET_TITLE,
+                  },
+                },
+              },
+            ],
+          }),
+        }
+      );
+      usersMatIaSheetTitle = USERS_MATIA_SHEET_TITLE;
+      sheetTitles.push(USERS_MATIA_SHEET_TITLE);
+
+      const headerRange = encodeURIComponent(formatSheetRange(USERS_MATIA_SHEET_TITLE, 'A1:H1'));
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(metaResp.spreadsheetId)}/values/${headerRange}?valueInputOption=RAW`,
+        token,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: [[...USERS_MATIA_HEADERS]] }),
+        }
+      );
+    } catch {
+      // Silencioso si el usuario no tiene permiso de edición o si otra sesión la creó al mismo tiempo
+    }
+  }
+
   const meta: SheetConnectionMeta = {
     spreadsheetId: metaResp.spreadsheetId,
     spreadsheetTitle: metaResp.properties?.title || 'Planilla de Google Sheets',
@@ -531,6 +603,8 @@ export async function loadSpreadsheetData(
     scheduleSheetTitle,
     loweringLogSheetTitle,
     activityLogSheetTitle,
+    usersMatIaSheetTitle,
+    dailyCloseSheetTitle,
     allSheetTitles: sheetTitles,
   };
 
@@ -542,6 +616,7 @@ export async function loadSpreadsheetData(
     articleCatalog: combinedCatalog,
     scheduledReplenishments,
     externalReplenisherRules,
+    matIaUsers,
   };
 }
 
@@ -1438,5 +1513,154 @@ export async function appendActivityLogToGoogleSheet(
     }
   );
 }
+
+/**
+ * Lee en una sola llamada batchGet la actividad del día (`todayISO`) de un usuario específico
+ * desde `Registro_Bajadas`, `Registro_Actividad` y `Cierre_Diario`, agrupada por pasillos y posiciones.
+ */
+export async function fetchUserDailyActivityFromGoogleSheet(
+  token: string,
+  meta: SheetConnectionMeta,
+  email: string,
+  todayISO: string
+): Promise<UserDailyActivitySummary> {
+  const loweringTitle =
+    meta.loweringLogSheetTitle ||
+    meta.allSheetTitles.find(
+      (t) =>
+        t.trim().toLowerCase() === LOWERING_LOG_SHEET_TITLE.toLowerCase() ||
+        /registro.*bajad/i.test(t)
+    );
+  const activityTitle =
+    meta.activityLogSheetTitle ||
+    meta.allSheetTitles.find(
+      (t) =>
+        t.trim().toLowerCase() === ACTIVITY_LOG_SHEET_TITLE.toLowerCase() ||
+        /registro.*activid/i.test(t)
+    );
+  const closeTitle =
+    meta.dailyCloseSheetTitle ||
+    meta.allSheetTitles.find(
+      (t) =>
+        t.trim().toLowerCase() === DAILY_CLOSE_SHEET_TITLE.toLowerCase() ||
+        /cierre.*diari/i.test(t)
+    );
+
+  const targets: Array<{ key: 'lowering' | 'activity' | 'close'; range: string }> = [];
+  if (loweringTitle) targets.push({ key: 'lowering', range: formatSheetRange(loweringTitle, 'A:P') });
+  if (activityTitle) targets.push({ key: 'activity', range: formatSheetRange(activityTitle, 'A:L') });
+  if (closeTitle) targets.push({ key: 'close', range: formatSheetRange(closeTitle, 'A:I') });
+
+  if (targets.length === 0) {
+    return buildUserDailyActivitySummary({ email, todayISO });
+  }
+
+  const query = targets
+    .map((t) => `ranges=${encodeURIComponent(t.range)}`)
+    .join('&');
+  const batch = await workspaceFetch<BatchGetValuesResponse>(
+    `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values:batchGet?${query}&valueRenderOption=FORMATTED_VALUE`,
+    token
+  );
+
+  let loweringMatrix: unknown[][] = [];
+  let activityMatrix: unknown[][] = [];
+  let dailyCloseMatrix: unknown[][] = [];
+
+  const valueRanges = batch.valueRanges ?? [];
+  targets.forEach((t, idx) => {
+    const values = valueRanges[idx]?.values ?? [];
+    if (t.key === 'lowering') loweringMatrix = values;
+    else if (t.key === 'activity') activityMatrix = values;
+    else if (t.key === 'close') dailyCloseMatrix = values;
+  });
+
+  return buildUserDailyActivitySummary({
+    email,
+    todayISO,
+    loweringMatrix,
+    activityMatrix,
+    dailyCloseMatrix,
+  });
+}
+
+/**
+ * Registra el cierre de jornada del usuario en la hoja dedicada `Cierre_Diario`
+ * (auto-creándola con encabezados si todavía no existe en la planilla).
+ */
+export async function appendDailyCloseToGoogleSheet(
+  token: string,
+  meta: SheetConnectionMeta,
+  entry: DailyCloseEntry
+): Promise<void> {
+  let targetTitle = meta.dailyCloseSheetTitle;
+
+  if (!targetTitle) {
+    const existing = meta.allSheetTitles.find(
+      (t) =>
+        t.trim().toLowerCase() === DAILY_CLOSE_SHEET_TITLE.toLowerCase() ||
+        /cierre.*diari/i.test(t)
+    );
+    if (existing) {
+      targetTitle = existing;
+      meta.dailyCloseSheetTitle = existing;
+    } else {
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}:batchUpdate`,
+        token,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requests: [
+              {
+                addSheet: {
+                  properties: {
+                    title: DAILY_CLOSE_SHEET_TITLE,
+                  },
+                },
+              },
+            ],
+          }),
+        }
+      );
+      targetTitle = DAILY_CLOSE_SHEET_TITLE;
+      meta.dailyCloseSheetTitle = DAILY_CLOSE_SHEET_TITLE;
+      meta.allSheetTitles.push(DAILY_CLOSE_SHEET_TITLE);
+
+      const headerRange = encodeURIComponent(formatSheetRange(targetTitle, 'A1:I1'));
+      await workspaceFetch(
+        `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${headerRange}?valueInputOption=RAW`,
+        token,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: [[...DAILY_CLOSE_HEADERS]] }),
+        }
+      );
+    }
+  }
+
+  const rowValues: Array<string | number> = [
+    entry.fecha,
+    entry.hora,
+    entry.usuario,
+    entry.cuentaGoogle,
+    entry.rol,
+    entry.resumenSistema,
+    entry.pasillosPosiciones,
+    entry.tareasAdicionales,
+    entry.observaciones,
+  ];
+
+  const appendRange = encodeURIComponent(formatSheetRange(targetTitle, 'A:I'));
+  await workspaceFetch(
+    `${SHEETS_API}/${encodeURIComponent(meta.spreadsheetId)}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values: [rowValues] }),
+    }
+  );
+}
+
 
 

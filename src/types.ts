@@ -137,6 +137,7 @@ export type ActivityLogModule =
   | 'Control'
   | 'Bajada en Altura'
   | 'Asistente IA'
+  | 'Cierre Diario'
   | 'Sistema';
 
 export interface ActivityLogInput {
@@ -163,6 +164,67 @@ export interface ActivityLogEntry {
   descripcion: string;
   cantidad: number | string;
   detalle: string;
+}
+
+export type MatIaUserRole = 'MULERO' | 'ENCARGADO' | 'REPOSITOR' | 'GENERAL';
+
+export interface MatIaUserProfile {
+  gmail: string;
+  nombre: string;
+  rol: MatIaUserRole;
+  zona: string; // Opcional; vacío = todo el depósito
+  turno: string; // Opcional
+  horaCierre: string; // HH:MM (ej. "17:00"), vacío = sin aviso automático
+  notasDelDia: string;
+  activo: boolean;
+}
+
+export interface DailyCloseEntry {
+  fecha: string; // AAAA-MM-DD
+  hora: string; // HH:MM:SS
+  usuario: string;
+  cuentaGoogle: string;
+  rol: string;
+  resumenSistema: string;
+  pasillosPosiciones: string;
+  tareasAdicionales: string;
+  observaciones: string;
+}
+
+export interface UserDailyAisleDetail {
+  ubicacion: string;
+  posiciones: string[];
+  count: number;
+}
+
+export interface UserDailyActionBucket {
+  accion: string;
+  modulo: string;
+  count: number;
+  totalUnits: number;
+  porPasillo: UserDailyAisleDetail[];
+  ejemplosDetalle: string[];
+}
+
+export interface UserDailyActivitySummary {
+  fecha: string;
+  email: string;
+  totalAcciones: number;
+  totalBajadas: number;
+  buckets: UserDailyActionBucket[];
+  pasillosVisitados: UserDailyAisleDetail[];
+  recentRows: Array<{
+    hora: string;
+    modulo: string;
+    accion: string;
+    ubicacion: string;
+    posicion: string;
+    codigo: string;
+    descripcion: string;
+    cantidad: string;
+    detalle: string;
+  }>;
+  alreadyClosedToday: boolean;
 }
 
 export interface ExternalReplenisherRule {

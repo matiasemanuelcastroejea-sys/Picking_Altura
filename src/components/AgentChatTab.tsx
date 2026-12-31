@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ImagePlus,
@@ -13,16 +13,26 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  DailyCloseEntry,
   ExternalReplenisherRule,
   GeminiContent,
   GeminiPart,
   InventoryItem,
+  MatIaUserProfile,
   PositionCatalogSlot,
   ScheduledReplenishment,
+  UserDailyActivitySummary,
 } from '../types';
 import type { ArticleCatalogEntry } from '../lib/csv';
 import { executeAgentTool } from '../lib/agentTools';
 import { formatTimestamp } from '../lib/fifo';
+import type { GroupedMuleroAlert } from '../lib/replenishmentSchedule';
+import {
+  buildDailyCloseChatMessage,
+  buildPersonalizedWelcomeMessage,
+  getRoleDisplayLabel,
+  getRoleQuickPrompts,
+} from '../lib/matIaProfiles';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { MarkdownText } from './MarkdownText';
 
@@ -32,6 +42,17 @@ interface AgentChatTabProps {
   getArticleCatalog?: () => Map<string, ArticleCatalogEntry>;
   getScheduledReplenishments?: () => ScheduledReplenishment[];
   getExternalReplenisherRules?: () => ExternalReplenisherRule[];
+  currentUser?: { name: string; email: string } | null;
+  userProfile?: MatIaUserProfile | null;
+  pendingGroupedAlerts?: GroupedMuleroAlert[];
+  fetchMyDailyActivity?: () => Promise<UserDailyActivitySummary | null>;
+  onSaveDailyClose?: (payload: {
+    tareasAdicionales: string;
+    observaciones: string;
+  }) => Promise<{ ok: boolean; entry?: DailyCloseEntry; error?: string }>;
+  dailyClosePromptDue?: boolean;
+  isDrawerOpen?: boolean;
+  onDailyCloseCompleted?: () => void;
   onUpsertItem: (item: InventoryItem) => void;
   onUpsertItemsBatch?: (items: InventoryItem[]) => void;
   totalItemsCount: number;
@@ -89,36 +110,51 @@ async function compressImageFile(file: File): Promise<PendingImage> {
   });
 }
 
-const QUICK_PROMPTS = [
-  'Analizá todo el depósito y recomendame mejoras prioritarias',
-  '¿Qué desvíos FIFO o productos fuera de nicho tenemos hoy?',
-  '¿Qué posiciones libres hay en Piso en los pasillos 1 a 11?',
-  '¿Qué posiciones provisorias faltan asignar y dónde conviene moverlas?',
-];
-
 export const AgentChatTab: React.FC<AgentChatTabProps> = ({
   getItems,
   getPositionCatalog,
   getArticleCatalog,
   getScheduledReplenishments,
   getExternalReplenisherRules,
+  currentUser = null,
+  userProfile = null,
+  pendingGroupedAlerts = [],
+  fetchMyDailyActivity,
+  onSaveDailyClose,
+  dailyClosePromptDue = false,
+  isDrawerOpen = true,
+  onDailyCloseCompleted,
   onUpsertItem,
   onUpsertItemsBatch,
   totalItemsCount,
   compactDrawer = false,
   onClose,
 }) => {
+  const quickPrompts = useMemo(() => getRoleQuickPrompts(userProfile), [userProfile]);
+
+  const welcomeText = useMemo(
+    () =>
+      buildPersonalizedWelcomeMessage({
+        profile: userProfile,
+        fallbackName: currentUser?.name,
+        items: getItems(),
+        pendingGroupedAlerts,
+      }),
+    [userProfile, currentUser?.name, getItems, pendingGroupedAlerts, totalItemsCount]
+  );
+
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text:
-        'Listo para analizar y operar toda tu base de **SGA - Gestión de Almacén**.\n\n- **Análisis completo y recomendaciones:** reviso FIFO, nichos, vencimientos, rotación, posiciones libres, provisorias y bajadas de altura.\n- **Traslados en bloque:** pedime *"mové todo lo de PASILLO X · POSICIÓN Y a PASILLO Z · POSICIÓN W"* y lo hago en una sola confirmación.\n- **Picking y stock:** escaneá un código, sacá foto o consultá cualquier marca, rubro o artículo.',
+      text: welcomeText,
       timestamp: formatTimestamp().slice(11, 16),
     },
   ]);
 
   const geminiHistoryRef = useRef<GeminiContent[]>([]);
+  const dailyCloseTriggeredRef = useRef(false);
+  const [isDailyCloseActive, setIsDailyCloseActive] = useState(false);
   const [inputText, setInputText] = useState('');
   const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
   const [isSending, setIsSending] = useState(false);
@@ -129,6 +165,99 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Actualizar el saludo inicial con datos reales cuando cargan el perfil o el inventario
+  // (solo si todavía no hubo conversación)
+  useEffect(() => {
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].id === 'welcome') {
+        if (prev[0].text === welcomeText) return prev;
+        return [{ ...prev[0], text: welcomeText }];
+      }
+      return prev;
+    });
+  }, [welcomeText]);
+
+  // Reiniciar bandera de cierre si cambia el correo del usuario conectado
+  useEffect(() => {
+    dailyCloseTriggeredRef.current = false;
+    setIsDailyCloseActive(false);
+  }, [currentUser?.email]);
+
+  // Disparar automáticamente el resumen de cierre del día cuando el usuario abre el chat a partir de su hora de cierre
+  useEffect(() => {
+    if (
+      !isDrawerOpen ||
+      !dailyClosePromptDue ||
+      dailyCloseTriggeredRef.current ||
+      !fetchMyDailyActivity
+    ) {
+      return;
+    }
+
+    dailyCloseTriggeredRef.current = true;
+    let cancelled = false;
+
+    const triggerDailyClose = async () => {
+      setIsSending(true);
+      setActiveStatus('Preparando tu resumen del día (pasillos y posiciones)...');
+      try {
+        const summary = await fetchMyDailyActivity();
+        if (cancelled || !summary) return;
+        if (summary.alreadyClosedToday) {
+          onDailyCloseCompleted?.();
+          return;
+        }
+        const displayName = userProfile?.nombre || currentUser?.name || 'Operador';
+        const closeMessage = buildDailyCloseChatMessage(displayName, summary);
+        setIsDailyCloseActive(true);
+
+        // Registrar el mensaje de cierre en el historial de Gemini para que entienda la respuesta del usuario
+        geminiHistoryRef.current = [
+          ...geminiHistoryRef.current.slice(-10),
+          {
+            role: 'user',
+            parts: [
+              {
+                text: '[Sistema: llegó la hora de cierre diario del usuario. Mostrale el resumen real con pasillos y posiciones y preguntale si hizo alguna tarea adicional para guardarla con registrar_cierre_diario.]',
+              },
+            ],
+          },
+          { role: 'model', parts: [{ text: closeMessage }] },
+        ];
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `daily-close-${Date.now()}`,
+            role: 'assistant',
+            text: closeMessage,
+            toolActions: [
+              `Resumen real de hoy (${summary.totalAcciones} acciones · ${summary.pasillosVisitados.length} ubicaciones)`,
+            ],
+            timestamp: formatTimestamp().slice(11, 16),
+          },
+        ]);
+      } finally {
+        if (!cancelled) {
+          setIsSending(false);
+          setActiveStatus(null);
+        }
+      }
+    };
+
+    void triggerDailyClose();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isDrawerOpen,
+    dailyClosePromptDue,
+    fetchMyDailyActivity,
+    userProfile?.nombre,
+    currentUser?.name,
+    onDailyCloseCompleted,
+  ]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -206,11 +335,26 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
       let finalResponseText = '';
       const MAX_LOOPS = 8;
 
+      const userContextPayload = {
+        nombre: userProfile?.nombre || currentUser?.name || '',
+        email: currentUser?.email || userProfile?.gmail || '',
+        rol: userProfile?.rol || 'GENERAL',
+        zona: userProfile?.zona || '',
+        turno: userProfile?.turno || '',
+        horaCierre: userProfile?.horaCierre || '',
+        notasDelDia: userProfile?.notasDelDia || '',
+        isRegisteredProfile: Boolean(userProfile),
+        isDailyCloseActive,
+      };
+
       for (let step = 0; step < MAX_LOOPS; step++) {
         const res = await fetch('/api/agent/turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: workingHistory }),
+          body: JSON.stringify({
+            contents: workingHistory,
+            userContext: userContextPayload,
+          }),
         });
 
         const payload = await res.json();
@@ -246,10 +390,21 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
               getArticleCatalog,
               getScheduledReplenishments,
               getExternalReplenisherRules,
+              fetchMyDailyActivity,
+              onSaveDailyClose,
               onUpsertItem,
               onUpsertItemsBatch,
             }
           );
+          if (call.name === 'consultar_mi_actividad_hoy' && result.ok) {
+            setIsDailyCloseActive(true);
+            userContextPayload.isDailyCloseActive = true;
+          }
+          if (call.name === 'registrar_cierre_diario' && result.ok) {
+            setIsDailyCloseActive(false);
+            userContextPayload.isDailyCloseActive = false;
+            onDailyCloseCompleted?.();
+          }
           executedToolLabels.push(summaryLabel);
           responseParts.push({
             functionResponse: {
@@ -320,11 +475,12 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
 
   const handleClearChat = () => {
     geminiHistoryRef.current = [];
+    setIsDailyCloseActive(false);
     setMessages([
       {
-        id: `reset-${Date.now()}`,
+        id: 'welcome',
         role: 'assistant',
-        text: 'Conversación reiniciada. Escaneá un código, adjuntá una foto o consultá cualquier producto o posición.',
+        text: welcomeText,
         timestamp: formatTimestamp().slice(11, 16),
       },
     ]);
@@ -358,9 +514,16 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
             <Sparkles className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold leading-tight truncate text-[#1D1D1F]">
-              Mat IA · SGA
-            </h2>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h2 className="text-sm font-semibold leading-tight truncate text-[#1D1D1F]">
+                {userProfile ? `Mat IA · ${userProfile.nombre}` : 'Mat IA · SGA'}
+              </h2>
+              {userProfile && (
+                <span className="px-1.5 py-0.5 rounded-md bg-[#0071E3]/10 text-[#0071E3] text-[10px] font-bold uppercase tracking-wide shrink-0">
+                  {getRoleDisplayLabel(userProfile.rol)}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] truncate tabular-nums text-[#6E6E73]">
               {totalItemsCount.toLocaleString('es-AR')} registros · FEFO / FIFO + Escáner
             </p>
@@ -479,7 +642,7 @@ export const AgentChatTab: React.FC<AgentChatTabProps> = ({
               Consultas rápidas de depósito
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {QUICK_PROMPTS.map((prompt) => (
+              {quickPrompts.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"

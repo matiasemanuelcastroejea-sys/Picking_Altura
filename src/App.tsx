@@ -17,9 +17,11 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   ActiveTab,
+  DailyCloseEntry,
   ExternalReplenisherRule,
   InventoryItem,
   LoweringLogEntry,
+  MatIaUserProfile,
   PositionCatalogSlot,
   ScheduledReplenishment,
 } from './types';
@@ -47,8 +49,10 @@ import {
 } from './lib/googleAuth';
 import {
   appendActivityLogToGoogleSheet,
+  appendDailyCloseToGoogleSheet,
   appendItemsBatchToGoogleSheet,
   appendLoweringLogToGoogleSheet,
+  fetchUserDailyActivityFromGoogleSheet,
   isGoogleAuthExpiredError,
   loadSpreadsheetData,
   PROJECT_SPREADSHEET_ID,
@@ -60,6 +64,14 @@ import {
   type SheetConnectionMeta,
 } from './lib/googleSheets';
 import { logUserActivity, registerActivityLogSink } from './lib/activityLog';
+import {
+  findMatIaUserProfile,
+  formatSummaryCompactText,
+  getRoleDisplayLabel,
+  hasLocalDailyCloseDone,
+  isAfterCloseTime,
+  markLocalDailyCloseDone,
+} from './lib/matIaProfiles';
 import {
   buildLevel2MuleroAlerts,
   groupLevel2AlertsByPosition,
@@ -243,6 +255,9 @@ export default function App() {
     ExternalReplenisherRule[]
   >([]);
   const externalReplenisherRulesRef = useRef<ExternalReplenisherRule[]>([]);
+  const [matIaUsers, setMatIaUsers] = useState<MatIaUserProfile[]>([]);
+  const [dailyCloseDoneToday, setDailyCloseDoneToday] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
   const [sheetMeta, setSheetMeta] = useState<SheetConnectionMeta | null>(null);
   const sheetMetaRef = useRef<SheetConnectionMeta | null>(null);
 
@@ -353,6 +368,7 @@ export default function App() {
         setItemsSynced(loaded.items);
         setPositionCatalog(loaded.positionCatalog);
         setArticleCatalog(loaded.articleCatalog);
+        setMatIaUsers(loaded.matIaUsers);
         if (loaded.meta.scheduleSheetTitle) {
           setScheduledReplenishments(loaded.scheduledReplenishments);
           setExternalReplenisherRules(loaded.externalReplenisherRules);
@@ -1115,7 +1131,32 @@ export default function App() {
     };
   }, [authUser]);
 
-  const pendingLevel2AlertsCount = useMemo(
+  // Reloj liviano cada 60s para evaluar la hora de cierre diario (ej. 17:00) mientras la app está abierta
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const currentUserInfo = useMemo(
+    () =>
+      authUser
+        ? {
+            name:
+              authUser.displayName?.trim() ||
+              authUser.email?.split('@')[0] ||
+              'Operador',
+            email: authUser.email?.trim() || '',
+          }
+        : null,
+    [authUser]
+  );
+
+  const activeUserProfile = useMemo(
+    () => findMatIaUserProfile(matIaUsers, authUser?.email),
+    [matIaUsers, authUser?.email]
+  );
+
+  const pendingGroupedAlerts = useMemo(
     () =>
       groupLevel2AlertsByPosition(
         buildLevel2MuleroAlerts(
@@ -1123,8 +1164,137 @@ export default function App() {
           scheduledReplenishments,
           externalReplenisherRules
         )
-      ).filter((g) => !g.confirmada && !g.cancelada).length,
+      ).filter((g) => !g.confirmada && !g.cancelada),
     [items, scheduledReplenishments, externalReplenisherRules]
+  );
+
+  const pendingLevel2AlertsCount = pendingGroupedAlerts.length;
+
+  // Sincronizar si el cierre de hoy ya se completó en este dispositivo
+  useEffect(() => {
+    const meta = sheetMeta;
+    const email = authUser?.email;
+    if (!meta || !email) {
+      setDailyCloseDoneToday(false);
+      return;
+    }
+    const todayISO = formatDateISO(new Date(clockTick));
+    setDailyCloseDoneToday(hasLocalDailyCloseDone(meta.spreadsheetId, email, todayISO));
+  }, [sheetMeta, authUser?.email, clockTick]);
+
+  const dailyClosePromptDue = useMemo(() => {
+    if (!activeUserProfile?.horaCierre || dailyCloseDoneToday || isLocalPreview || !sheetMeta) {
+      return false;
+    }
+    return isAfterCloseTime(activeUserProfile.horaCierre, new Date(clockTick));
+  }, [activeUserProfile, dailyCloseDoneToday, isLocalPreview, sheetMeta, clockTick]);
+
+  const handleDailyCloseCompleted = useCallback(() => {
+    const meta = sheetMetaRef.current;
+    const email = authUser?.email;
+    if (meta && email) {
+      markLocalDailyCloseDone(meta.spreadsheetId, email, formatDateISO());
+    }
+    setDailyCloseDoneToday(true);
+  }, [authUser?.email]);
+
+  const handleFetchMyDailyActivity = useCallback(async () => {
+    const meta = sheetMetaRef.current;
+    const token = getAccessToken();
+    const email = authUser?.email?.trim();
+    if (!meta || !token || !email) return null;
+
+    const todayISO = formatDateISO();
+    try {
+      const summary = await fetchUserDailyActivityFromGoogleSheet(token, meta, email, todayISO);
+      if (summary.alreadyClosedToday) {
+        markLocalDailyCloseDone(meta.spreadsheetId, email, todayISO);
+        setDailyCloseDoneToday(true);
+      }
+      return summary;
+    } catch (err: unknown) {
+      if (isGoogleAuthExpiredError(err)) {
+        handleAuthExpired(err instanceof Error ? err.message : undefined);
+        return null;
+      }
+      throw err;
+    }
+  }, [authUser?.email, handleAuthExpired]);
+
+  const handleSaveDailyClose = useCallback(
+    async (payload: {
+      tareasAdicionales: string;
+      observaciones: string;
+    }): Promise<{ ok: boolean; entry?: DailyCloseEntry; error?: string }> => {
+      const meta = sheetMetaRef.current;
+      const token = getAccessToken();
+      const email = authUser?.email?.trim() || '';
+      if (!meta || !token || !email) {
+        return {
+          ok: false,
+          error: 'Necesitás tener sesión activa conectada a Google Sheets para guardar el cierre diario.',
+        };
+      }
+
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const fecha = formatDateISO(now);
+      const hora = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const usuario =
+        activeUserProfile?.nombre ||
+        authUser?.displayName?.trim() ||
+        email.split('@')[0] ||
+        'Operador';
+      const rolLabel = activeUserProfile
+        ? getRoleDisplayLabel(activeUserProfile.rol)
+        : 'Operador';
+
+      try {
+        const summary = await fetchUserDailyActivityFromGoogleSheet(token, meta, email, fecha);
+        const { resumenSistema, pasillosPosiciones } = formatSummaryCompactText(summary);
+
+        const entry: DailyCloseEntry = {
+          fecha,
+          hora,
+          usuario,
+          cuentaGoogle: email,
+          rol: rolLabel,
+          resumenSistema,
+          pasillosPosiciones,
+          tareasAdicionales: payload.tareasAdicionales.trim() || 'Sin tareas adicionales',
+          observaciones: payload.observaciones.trim(),
+        };
+
+        await appendDailyCloseToGoogleSheet(token, meta, entry);
+        markLocalDailyCloseDone(meta.spreadsheetId, email, fecha);
+        setDailyCloseDoneToday(true);
+
+        logUserActivity({
+          modulo: 'Cierre Diario',
+          accion: 'Cierre de jornada',
+          descripcion: entry.tareasAdicionales,
+          cantidad: summary.totalAcciones,
+          detalle: `${entry.resumenSistema}${
+            entry.observaciones ? ` · Obs: ${entry.observaciones}` : ''
+          }`,
+        });
+
+        return { ok: true, entry };
+      } catch (err: unknown) {
+        if (isGoogleAuthExpiredError(err)) {
+          handleAuthExpired(err instanceof Error ? err.message : undefined);
+          return { ok: false, error: 'Tu sesión de Google venció. Renová el acceso para guardar el cierre.' };
+        }
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'No se pudo guardar el cierre diario en Google Sheets.',
+        };
+      }
+    },
+    [activeUserProfile, authUser, handleAuthExpired]
   );
 
   // 1. Auth bootstrap loading screen (never flashes fake data)
@@ -1540,6 +1710,14 @@ export default function App() {
               getArticleCatalog={getArticleCatalog}
               getScheduledReplenishments={getScheduledReplenishments}
               getExternalReplenisherRules={getExternalReplenisherRules}
+              currentUser={currentUserInfo}
+              userProfile={activeUserProfile}
+              pendingGroupedAlerts={pendingGroupedAlerts}
+              fetchMyDailyActivity={handleFetchMyDailyActivity}
+              onSaveDailyClose={handleSaveDailyClose}
+              dailyClosePromptDue={dailyClosePromptDue}
+              isDrawerOpen={isAgentOpen}
+              onDailyCloseCompleted={handleDailyCloseCompleted}
               onUpsertItem={handleUpsertItem}
               onUpsertItemsBatch={handleUpsertItemsBatch}
               totalItemsCount={items.length}
@@ -1554,10 +1732,24 @@ export default function App() {
             className={`fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 h-12 px-4 rounded-full shadow-lg border transition-all flex items-center gap-2 font-semibold text-xs sm:text-sm active:scale-[0.97] ${
               isAgentOpen
                 ? 'bg-[#1D1D1F] hover:bg-[#2C2C2E] text-white border-black/15'
+                : dailyClosePromptDue
+                ? 'bg-[#FF9500] hover:bg-[#E68600] text-white border-white/25'
                 : 'bg-[#0071E3] hover:bg-[#0077ED] text-white border-white/20'
             }`}
-            title={isAgentOpen ? 'Cerrar Mat IA' : 'Abrir Mat IA'}
-            aria-label={isAgentOpen ? 'Cerrar Mat IA' : 'Abrir Mat IA'}
+            title={
+              isAgentOpen
+                ? 'Cerrar Mat IA'
+                : dailyClosePromptDue
+                ? 'Abrir Mat IA para tu cierre del día'
+                : 'Abrir Mat IA'
+            }
+            aria-label={
+              isAgentOpen
+                ? 'Cerrar Mat IA'
+                : dailyClosePromptDue
+                ? 'Abrir Mat IA para tu cierre del día'
+                : 'Abrir Mat IA'
+            }
           >
             {isAgentOpen ? (
               <>
@@ -1567,7 +1759,10 @@ export default function App() {
             ) : (
               <>
                 <Bot className="w-4.5 h-4.5 shrink-0" />
-                <span>Mat IA</span>
+                <span>{dailyClosePromptDue ? 'Mat IA · Cierre del día' : 'Mat IA'}</span>
+                {dailyClosePromptDue && (
+                  <span className="w-2 h-2 rounded-full bg-white animate-pulse shrink-0" />
+                )}
               </>
             )}
           </button>

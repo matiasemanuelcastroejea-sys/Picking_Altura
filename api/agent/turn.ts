@@ -222,9 +222,51 @@ const INVENTORY_TOOLS: FunctionDeclaration[] = [
       required: ['tipo_consulta'],
     },
   },
+  {
+    name: 'consultar_mi_actividad_hoy',
+    description:
+      'Consulta la actividad real de HOY del usuario conectado desde Registro_Bajadas y Registro_Actividad, devolviendo cada tarea agrupada con los pasillos y posiciones exactas donde estuvo y el detalle horario. Usala SIEMPRE cuando el usuario pida su resumen del día, pregunte qué hizo hoy, en qué pasillos/posiciones estuvo o quiera hacer su cierre diario.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'registrar_cierre_diario',
+    description:
+      'Guarda el cierre de jornada del usuario actual en la hoja Cierre_Diario (y refleja un registro en Registro_Actividad), combinando automáticamente su actividad registrada en la app (pasillos y posiciones) con las tareas adicionales que el usuario declaró en el chat. Usala cuando el usuario responda al cierre del día contando qué más hizo o confirmando que no hizo tareas adicionales.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        tareas_adicionales: {
+          type: Type.STRING,
+          description:
+            'Resumen claro y prolijo de las tareas adicionales declaradas por el usuario (ej. "Descarga de camión Unilever (14:00-15:30); Orden de pallets vacíos en Pasillo 4"). Si el usuario indicó que no hizo nada extra, usar "Sin tareas adicionales".',
+        },
+        observaciones: {
+          type: Type.STRING,
+          description:
+            'Observaciones, novedades, roturas o pendientes para el próximo turno mencionados por el usuario (opcional).',
+        },
+      },
+      required: ['tareas_adicionales'],
+    },
+  },
 ];
 
-const SYSTEM_INSTRUCTION = `Eres el analista operativo y asistente inteligente de "SGA - Gestión de Almacén", conectado en tiempo real a toda la base de datos del depósito en Google Sheets (stock por posición, catálogo oficial de posiciones y niveles, hoja Artículos, reposiciones programadas y alertas de control). Responde siempre en español rioplatense claro, directo y accionable.
+interface AgentUserContextPayload {
+  nombre?: string;
+  email?: string;
+  rol?: string;
+  zona?: string;
+  turno?: string;
+  horaCierre?: string;
+  notasDelDia?: string;
+  isRegisteredProfile?: boolean;
+  isDailyCloseActive?: boolean;
+}
+
+const BASE_SYSTEM_INSTRUCTION = `Eres "Mat IA", el analista operativo y asistente inteligente de "SGA - Gestión de Almacén", conectado en tiempo real a toda la base de datos del depósito en Google Sheets (stock por posición, catálogo oficial de posiciones y niveles, hoja Artículos, reposiciones programadas, alertas de control y registro de actividad). Responde siempre en español rioplatense claro, cercano, directo y accionable.
 
 REGLAS DEL DEPÓSITO QUE DEBES CONOCER Y APLICAR SIEMPRE:
 - **Niveles**: Usa SIEMPRE nombres claros en español: **Piso**, **Primer nivel**, **Segundo nivel**, **Tercer nivel** (NUNCA escribas "N0", "N1", "N2" ni "N3").
@@ -237,7 +279,46 @@ REGLAS CRÍTICAS DE USO DE HERRAMIENTAS:
 2. TRASLADOS DE POSICIÓN EN BLOQUE: Usa SIEMPRE mover_posicion_completa cuando pidan mover una posición entera.
 3. LECTURA DE IMÁGENES / CÓDIGOS DE BARRAS: Leé todos los dígitos y llamá a la herramienta correspondiente.
 4. PICKING FEFO -> FIFO Y MOVIMIENTOS: Destacá en negrita la posición prioritaria #1. Nunca permitas stock negativo.
-5. ESTILO DE RESPUESTA: Claro, conciso y cómodo en celular y PC. Nunca inventes cifras.`;
+5. ACTIVIDAD Y CIERRE DIARIO:
+   - Cuando el usuario pregunte qué hizo hoy, en qué pasillos estuvo o pida su cierre del día, llamá SIEMPRE a consultar_mi_actividad_hoy y mostrá las tareas detallando los **pasillos y posiciones exactas** donde trabajó (para que reconozca su trabajo real y no sean números en el aire), y luego preguntale si hizo alguna tarea extra para agregar.
+   - Cuando el usuario responda contando tareas adicionales que hizo hoy (o aclare que no hizo nada más aparte de lo registrado), llamá SIEMPRE a registrar_cierre_diario con un resumen limpio de lo que contó y confirmale que ya quedó asentado en Cierre_Diario.
+6. ESTILO DE RESPUESTA: Claro, conciso y cómodo en celular y PC. Nunca inventes cifras ni posiciones.`;
+
+function buildSystemInstruction(userContext?: AgentUserContextPayload): string {
+  if (!userContext) return BASE_SYSTEM_INSTRUCTION;
+
+  const lines: string[] = ['', 'CONTEXTO DEL USUARIO ACTUAL:'];
+  if (userContext.nombre) lines.push(`- Nombre: ${userContext.nombre} (llamalo por su nombre de forma natural).`);
+  if (userContext.email) lines.push(`- Cuenta Google: ${userContext.email}`);
+  if (userContext.isRegisteredProfile && userContext.rol) {
+    lines.push(`- Rol asignado en Usuarios_MatIA: ${userContext.rol}`);
+    if (userContext.rol === 'MULERO') {
+      lines.push(
+        '- Responsabilidades principales de este Mulero: (1) Bajadas en altura (urgentes y programadas), (2) Asignación/reubicación de posiciones PROVISORIA, (3) Control de alertas activas (inconsistencias y retiros de Depósito), y (4) Control de vencimientos. Cuando pregunte qué hacer o pida tareas, priorizá exactamente esas 4 áreas usando datos reales con analizar_deposito_completo.'
+      );
+    } else if (userContext.rol === 'REPOSITOR') {
+      lines.push(
+        '- Foco de este Repositor: reposición de góndola respetando estrictamente FEFO/FIFO y productos en falta.'
+      );
+    } else if (userContext.rol === 'ENCARGADO') {
+      lines.push(
+        '- Foco de este Encargado: visión ejecutiva del depósito, auditoría FIFO, alertas activas, capacidad y seguimiento operativo.'
+      );
+    }
+  }
+  if (userContext.zona) lines.push(`- Zona / Pasillos asignados: ${userContext.zona}`);
+  if (userContext.turno) lines.push(`- Turno: ${userContext.turno}`);
+  if (userContext.notasDelDia) {
+    lines.push(`- Consigna / Nota del encargado para hoy: "${userContext.notasDelDia}" (tenela muy presente al sugerir tareas).`);
+  }
+  if (userContext.isDailyCloseActive) {
+    lines.push(
+      '- ESTADO ACTUAL: Estás en la conversación de CIERRE DEL DÍA con este usuario. Ya le mostraste el resumen real con sus pasillos y posiciones. Cuando te cuente qué tareas extra hizo (o te diga que no hizo nada más), invocá inmediatamente registrar_cierre_diario para guardarlo y despedite amablemente.'
+    );
+  }
+
+  return `${BASE_SYSTEM_INSTRUCTION}\n${lines.join('\n')}`;
+}
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -245,7 +326,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { contents } = (req.body || {}) as { contents?: Content[] };
+    const { contents, userContext } = (req.body || {}) as {
+      contents?: Content[];
+      userContext?: AgentUserContextPayload;
+    };
     if (!Array.isArray(contents) || contents.length === 0) {
       return res.status(400).json({ error: 'Se requiere el historial de mensajes (contents).' });
     }
@@ -256,7 +340,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       model,
       contents,
       config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
+        systemInstruction: buildSystemInstruction(userContext),
         tools: [{ functionDeclarations: INVENTORY_TOOLS }],
         temperature: 0.2,
       },

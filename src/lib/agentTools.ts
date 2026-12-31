@@ -1,9 +1,11 @@
 import type {
+  DailyCloseEntry,
   ExternalReplenisherRule,
   InventoryItem,
   PositionCatalogSlot,
   ScheduledReplenishment,
   StockMovementType,
+  UserDailyActivitySummary,
 } from '../types';
 import type { ArticleCatalogEntry } from './csv';
 import {
@@ -39,6 +41,11 @@ export interface InventoryRuntimeContext {
   getArticleCatalog?: () => Map<string, ArticleCatalogEntry>;
   getScheduledReplenishments?: () => ScheduledReplenishment[];
   getExternalReplenisherRules?: () => ExternalReplenisherRule[];
+  fetchMyDailyActivity?: () => Promise<UserDailyActivitySummary | null>;
+  onSaveDailyClose?: (payload: {
+    tareasAdicionales: string;
+    observaciones: string;
+  }) => Promise<{ ok: boolean; entry?: DailyCloseEntry; error?: string }>;
   onUpsertItem: (item: InventoryItem) => void;
   onUpsertItemsBatch?: (items: InventoryItem[]) => void;
 }
@@ -1344,6 +1351,98 @@ export async function executeAgentTool(
             ubicaciones: Array.from(ubicacionesCount.entries())
               .sort((a, b) => a[0].localeCompare(b[0], 'es', { numeric: true }))
               .map(([nombre, data]) => ({ ubicacion: nombre, ...data })),
+          },
+        };
+      }
+
+      case 'consultar_mi_actividad_hoy': {
+        if (!ctx.fetchMyDailyActivity) {
+          return {
+            summaryLabel: 'Actividad diaria no disponible',
+            result: {
+              ok: false,
+              error:
+                'No hay conexión activa con Google Sheets para leer Registro_Bajadas y Registro_Actividad.',
+            },
+          };
+        }
+        const summary = await ctx.fetchMyDailyActivity();
+        if (!summary) {
+          return {
+            summaryLabel: 'Sin sesión activa para actividad diaria',
+            result: {
+              ok: false,
+              error: 'No se pudo identificar la cuenta Google activa para consultar tu actividad.',
+            },
+          };
+        }
+        return {
+          summaryLabel: `Consultó actividad de hoy (${summary.totalAcciones} acciones en ${summary.pasillosVisitados.length} ubicaciones)`,
+          result: {
+            ok: true,
+            fecha: summary.fecha,
+            cuenta_google: summary.email,
+            total_acciones_hoy: summary.totalAcciones,
+            total_bajadas_hoy: summary.totalBajadas,
+            cierre_ya_registrado_hoy: summary.alreadyClosedToday,
+            resumen_por_tarea: summary.buckets.map((b) => ({
+              tarea: b.accion,
+              modulo: b.modulo,
+              cantidad_veces: b.count,
+              unidades_totales: b.totalUnits,
+              por_pasillo: b.porPasillo.map((p) => ({
+                ubicacion: p.ubicacion,
+                posiciones: p.posiciones,
+                veces: p.count,
+              })),
+            })),
+            pasillos_y_posiciones_visitadas: summary.pasillosVisitados.map((p) => ({
+              ubicacion: p.ubicacion,
+              posiciones: p.posiciones,
+              acciones: p.count,
+            })),
+            detalle_cronologico_hoy: summary.recentRows.slice(-40),
+          },
+        };
+      }
+
+      case 'registrar_cierre_diario': {
+        if (!ctx.onSaveDailyClose) {
+          return {
+            summaryLabel: 'Cierre diario no disponible',
+            result: {
+              ok: false,
+              error:
+                'No hay conexión activa con Google Sheets para guardar en la hoja Cierre_Diario.',
+            },
+          };
+        }
+        const tareasAdicionales =
+          String(args.tareas_adicionales ?? '').trim() || 'Sin tareas adicionales';
+        const observaciones = String(args.observaciones ?? '').trim();
+
+        const saved = await ctx.onSaveDailyClose({
+          tareasAdicionales,
+          observaciones,
+        });
+
+        if (!saved.ok) {
+          return {
+            summaryLabel: 'Error al guardar cierre diario',
+            result: {
+              ok: false,
+              error: saved.error || 'No se pudo guardar el cierre diario en Google Sheets.',
+            },
+          };
+        }
+
+        return {
+          summaryLabel: 'Guardó cierre diario en Cierre_Diario',
+          result: {
+            ok: true,
+            hoja_guardada: 'Cierre_Diario',
+            reflejado_en_actividad: 'Registro_Actividad',
+            registro: saved.entry,
           },
         };
       }
