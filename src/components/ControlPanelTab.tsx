@@ -65,6 +65,8 @@ interface ControlPanelTabProps {
   onJumpToPosition: (target: { ubicacion: string; posicion: string; codigo: string; recordId: string }) => void;
 }
 
+const SHOW_CONTROL_KPIS = false;
+
 type PanelSection =
   | 'alertas'
   | 'nivel2'
@@ -674,9 +676,13 @@ export const ControlPanelTab: React.FC<ControlPanelTabProps> = ({
         </div>
       )}
 
-      {/* Header + Unified Single-Elevation 4-KPI Strip */}
+      {/* Header (KPI strip oculto por el momento) */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            SHOW_CONTROL_KPIS ? 'border-b border-slate-200' : ''
+          }`}
+        >
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-slate-900 text-orange-400 flex items-center justify-center shrink-0">
               <LayoutDashboard className="w-5 h-5" />
@@ -696,7 +702,8 @@ export const ControlPanelTab: React.FC<ControlPanelTabProps> = ({
           </div>
         </div>
 
-        {/* 4 KPI Cells separated by crisp hairlines (no nested cards) */}
+        {/* 4 KPI Cells separated by crisp hairlines (ocultos por el momento) */}
+        {SHOW_CONTROL_KPIS && (
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
           <button
             type="button"
@@ -801,6 +808,7 @@ export const ControlPanelTab: React.FC<ControlPanelTabProps> = ({
             </p>
           </button>
         </div>
+        )}
       </section>
 
       {/* Main Board Canvas: Section Tabs + Context Controls + Data View */}
