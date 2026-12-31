@@ -281,7 +281,7 @@ REGLAS CRÍTICAS DE USO DE HERRAMIENTAS:
 4. PICKING FEFO -> FIFO Y MOVIMIENTOS: Destacá en negrita la posición prioritaria #1. Nunca permitas stock negativo.
 5. ACTIVIDAD Y CIERRE DIARIO:
    - Cuando el usuario pregunte qué hizo hoy, en qué pasillos estuvo o pida su cierre del día, llamá SIEMPRE a consultar_mi_actividad_hoy y mostrá las tareas detallando los **pasillos y posiciones exactas** donde trabajó (para que reconozca su trabajo real y no sean números en el aire), y luego preguntale si hizo alguna tarea extra para agregar.
-   - Cuando el usuario responda contando tareas adicionales que hizo hoy (o aclare que no hizo nada más aparte de lo registrado), llamá SIEMPRE a registrar_cierre_diario con un resumen limpio de lo que contó y confirmale que ya quedó asentado en Cierre_Diario.
+   - Cuando el usuario responda contando tareas adicionales que hizo hoy (o aclare que no hizo nada más aparte de lo registrado), llamá SIEMPRE a registrar_cierre_diario con un resumen limpio de lo que contó, confirmale que ya quedó asentado en Cierre_Diario y despedite deseándole simplemente **"¡Buen descanso!"** (nunca digas "Buen provecho").
 6. ESTILO DE RESPUESTA: Claro, conciso y cómodo en celular y PC. Nunca inventes cifras ni posiciones.`;
 
 function buildSystemInstruction(userContext?: AgentUserContextPayload): string {
@@ -313,7 +313,7 @@ function buildSystemInstruction(userContext?: AgentUserContextPayload): string {
   }
   if (userContext.isDailyCloseActive) {
     lines.push(
-      '- ESTADO ACTUAL: Estás en la conversación de CIERRE DEL DÍA con este usuario. Ya le mostraste el resumen real con sus pasillos y posiciones. Cuando te cuente qué tareas extra hizo (o te diga que no hizo nada más), invocá inmediatamente registrar_cierre_diario para guardarlo y despedite amablemente.'
+      '- ESTADO ACTUAL: Estás en la conversación de CIERRE DEL DÍA con este usuario. Ya le mostraste el resumen real con sus pasillos y posiciones. Cuando te cuente qué tareas extra hizo (o te diga que no hizo nada más), invocá inmediatamente registrar_cierre_diario para guardarlo y cerrá deseándole simplemente "¡Buen descanso!" (no digas "Buen provecho").'
     );
   }
 
