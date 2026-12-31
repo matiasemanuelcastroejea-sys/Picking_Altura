@@ -409,11 +409,31 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
     return groups;
   }, [items, recentDays, referenceEpoch]);
 
-  // Progressive cascading options: MARCA -> SUBMARCA -> RUBRO -> SUB RUBRO
+  // Todas las marcas del depósito (para el formulario de Externos en la sub-pestaña Agenda)
+  const allMarcaOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of allProducts) {
+      if (!p.marca) continue;
+      counts.set(p.marca, (counts.get(p.marca) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [allProducts]);
+
+  // Filtros cruzados bidireccionales: Marca <-> Submarca <-> Rubro <-> Sub Rubro
+  // Cada selector filtra sus opciones usando los otros 3 filtros activos.
+  const matchesMarca = (p: { marca: string }, marca: string): boolean => {
+    if (!marca) return true;
+    if (marca === UNCLASSIFIED_VALUE) return !p.marca;
+    return p.marca === marca;
+  };
+
   const { marcaOptions, unclassifiedMarcaCount } = useMemo(() => {
     const counts = new Map<string, number>();
     let unclassified = 0;
     for (const p of allProducts) {
+      if (selectedSubmarca && p.submarca !== selectedSubmarca) continue;
+      if (selectedRubro && p.rubro !== selectedRubro) continue;
+      if (selectedSubrubro && p.subrubro !== selectedSubrubro) continue;
       if (!p.marca) {
         unclassified++;
         continue;
@@ -424,54 +444,57 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
       marcaOptions: Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0])),
       unclassifiedMarcaCount: unclassified,
     };
-  }, [allProducts]);
-
-  const afterMarca = useMemo(() => {
-    if (!selectedMarca) return allProducts;
-    if (selectedMarca === UNCLASSIFIED_VALUE) {
-      return allProducts.filter((p) => !p.marca);
-    }
-    return allProducts.filter((p) => p.marca === selectedMarca);
-  }, [allProducts, selectedMarca]);
+  }, [allProducts, selectedSubmarca, selectedRubro, selectedSubrubro]);
 
   const submarcaOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of afterMarca) {
+    for (const p of allProducts) {
+      if (!matchesMarca(p, selectedMarca)) continue;
+      if (selectedRubro && p.rubro !== selectedRubro) continue;
+      if (selectedSubrubro && p.subrubro !== selectedSubrubro) continue;
       if (!p.submarca) continue;
       counts.set(p.submarca, (counts.get(p.submarca) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [afterMarca]);
-
-  const afterSubmarca = useMemo(() => {
-    if (!selectedSubmarca) return afterMarca;
-    return afterMarca.filter((p) => p.submarca === selectedSubmarca);
-  }, [afterMarca, selectedSubmarca]);
+  }, [allProducts, selectedMarca, selectedRubro, selectedSubrubro]);
 
   const rubroOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of afterSubmarca) {
+    for (const p of allProducts) {
+      if (!matchesMarca(p, selectedMarca)) continue;
+      if (selectedSubmarca && p.submarca !== selectedSubmarca) continue;
+      if (selectedSubrubro && p.subrubro !== selectedSubrubro) continue;
       if (!p.rubro) continue;
       counts.set(p.rubro, (counts.get(p.rubro) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [afterSubmarca]);
-
-  const afterRubro = useMemo(() => {
-    if (!selectedRubro) return afterSubmarca;
-    return afterSubmarca.filter((p) => p.rubro === selectedRubro);
-  }, [afterSubmarca, selectedRubro]);
+  }, [allProducts, selectedMarca, selectedSubmarca, selectedSubrubro]);
 
   const subrubroOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of afterRubro) {
+    for (const p of allProducts) {
+      if (!matchesMarca(p, selectedMarca)) continue;
+      if (selectedSubmarca && p.submarca !== selectedSubmarca) continue;
+      if (selectedRubro && p.rubro !== selectedRubro) continue;
       if (!p.subrubro) continue;
       counts.set(p.subrubro, (counts.get(p.subrubro) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [afterRubro]);
+  }, [allProducts, selectedMarca, selectedSubmarca, selectedRubro]);
 
-  // Auto-clear downstream filters if an upstream selection invalidates them
+  // Limpiar automáticamente cualquier filtro que quede sin coincidencias (p. ej. tras sincronizar)
+  useEffect(() => {
+    if (
+      selectedMarca &&
+      selectedMarca !== UNCLASSIFIED_VALUE &&
+      !marcaOptions.some(([v]) => v === selectedMarca)
+    ) {
+      setSelectedMarca('');
+    } else if (selectedMarca === UNCLASSIFIED_VALUE && unclassifiedMarcaCount === 0) {
+      setSelectedMarca('');
+    }
+  }, [selectedMarca, marcaOptions, unclassifiedMarcaCount]);
+
   useEffect(() => {
     if (selectedSubmarca && !submarcaOptions.some(([v]) => v === selectedSubmarca)) {
       setSelectedSubmarca('');
@@ -490,6 +513,16 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
     }
   }, [selectedSubrubro, subrubroOptions]);
 
+  const taxonomyFilteredProducts = useMemo(() => {
+    return allProducts.filter((p) => {
+      if (!matchesMarca(p, selectedMarca)) return false;
+      if (selectedSubmarca && p.submarca !== selectedSubmarca) return false;
+      if (selectedRubro && p.rubro !== selectedRubro) return false;
+      if (selectedSubrubro && p.subrubro !== selectedSubrubro) return false;
+      return true;
+    });
+  }, [allProducts, selectedMarca, selectedSubmarca, selectedRubro, selectedSubrubro]);
+
   // Final filtered product list
   const filteredProducts = useMemo(() => {
     const tokens = normalizeText(searchQuery)
@@ -497,8 +530,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
       .split(/\s+/)
       .filter(Boolean);
 
-    return afterRubro.filter((p) => {
-      if (selectedSubrubro && p.subrubro !== selectedSubrubro) return false;
+    return taxonomyFilteredProducts.filter((p) => {
       if (onlyRestockAlerts && !p.isRestockAlert) return false;
       if (tokens.length > 0) {
         const hay = normalizeText(
@@ -508,14 +540,11 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
       }
       return true;
     });
-  }, [afterRubro, selectedSubrubro, onlyRestockAlerts, searchQuery]);
+  }, [taxonomyFilteredProducts, onlyRestockAlerts, searchQuery]);
 
   const restockAlertCountInScope = useMemo(
-    () =>
-      afterRubro.filter(
-        (p) => (!selectedSubrubro || p.subrubro === selectedSubrubro) && p.isRestockAlert
-      ).length,
-    [afterRubro, selectedSubrubro]
+    () => taxonomyFilteredProducts.filter((p) => p.isRestockAlert).length,
+    [taxonomyFilteredProducts]
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
@@ -820,7 +849,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
         <ReplenishmentScheduleSection
           mode={activeSubView}
           items={items}
-          marcaOptions={marcaOptions}
+          marcaOptions={allMarcaOptions}
           scheduledReplenishments={scheduledReplenishments}
           externalReplenisherRules={externalReplenisherRules}
           onSaveSchedule={onSaveSchedule}
@@ -839,7 +868,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
         />
       ) : (
         <>
-      {/* Progressive Filter Panel */}
+      {/* Bidirectional Cross-Filter Panel */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -851,7 +880,7 @@ export const ReplenishmentTab: React.FC<ReplenishmentTabProps> = ({
                 Reposición de Góndola (FIFO)
               </h2>
               <p className="text-xs text-slate-500">
-                Filtros progresivos Marca → Submarca → Rubro → Sub Rubro · Programá reposiciones y descargá el Excel en orden estricto de prioridad FEFO/FIFO
+                Filtros cruzados Marca ↔ Submarca ↔ Rubro ↔ Sub Rubro · Programá reposiciones y descargá el Excel en orden estricto de prioridad FEFO/FIFO
               </p>
             </div>
           </div>
